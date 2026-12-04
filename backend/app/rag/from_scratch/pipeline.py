@@ -365,6 +365,17 @@ def retrieve_for_chat(
             top_k=top_k,
         )
 
+    # Hybrid remains the search path. For a recognized policy section, include
+    # its indexed clauses even when an abbreviated question misses the top K.
+    from .policy_sections import policy_scope
+
+    scope = policy_scope(question)
+    if scope:
+        indexed = [chunk for chunk in chunks if scope.matches(chunk)]
+        if indexed:
+            ranked = {_retrieval_identity(chunk): chunk for chunk in results if scope.matches(chunk)}
+            results = [dict(ranked.get(_retrieval_identity(chunk), chunk)) for chunk in indexed]
+
     for result in results:
         if "_context_complete" not in result:
             result["_context_complete"] = True
@@ -827,6 +838,20 @@ def chat_with_sources(
             print(chunk.get("text", ""))
         print("\n========== END DEBUG CONTEXT CHUNKS ==========\n")
 
+    return answer_from_chat_context(question, context_chunks, history)
+
+
+def answer_from_chat_context(
+    question: str,
+    context_chunks: list[dict],
+    history: list[dict[str, str]] | None = None,
+) -> dict:
+    """Generate the handbook answer and attach supporting citations."""
+    from .policy_sections import policy_answer
+
+    grounded_policy = policy_answer(question, context_chunks)
+    if grounded_policy:
+        return grounded_policy
     context = build_context(context_chunks)
     if DEBUG_RAG:
         print("\n========== DEBUG CONTEXT SENT TO LLM ==========")
@@ -1176,5 +1201,5 @@ if __name__ == "__main__":
             vectors,
             bm25_index=bm25_index,
         )
-        print("\n===== UNIguide AI =====")
+        print("\n===== UniMate AI =====")
         print(answer)

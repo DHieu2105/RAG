@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 const MAX_REQUEST_BYTES = 256_000;
 const BACKEND_CHAT_PATH = "/api/v1/chat";
 
-export const maxDuration = 300;
+export const maxDuration = 60;
 
 function backendChatUrl(rawBaseUrl: string): URL {
   const url = new URL(rawBaseUrl);
@@ -61,16 +61,19 @@ export async function POST(request: Request) {
   }
 
   try {
+    const bypass = chatUrl.protocol === "https:" ? process.env.UNIGUIDE_BACKEND_VERCEL_BYPASS_SECRET?.trim() : "";
     const backendResponse = await fetch(chatUrl, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiToken}`,
         "Content-Type": "application/json",
         "ngrok-skip-browser-warning": "true",
+        ...(bypass ? { "x-vercel-protection-bypass": bypass } : {}),
       },
       body: requestBody,
       cache: "no-store",
-      signal: request.signal,
+      ...(bypass ? { redirect: "error" } : {}),
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(56_000)]),
     });
     const responseBody = await backendResponse.text();
 

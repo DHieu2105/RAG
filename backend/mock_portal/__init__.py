@@ -1,0 +1,1 @@
+"""Local student portal simulator."""

@@ -1,0 +1,439 @@
+import { renderMarkdown, renderTable } from "./uniguide-markdown.js";
+
+const LOGO_URL = new URL("./icons/unimate.svg", import.meta.url);
+const GREETING = "Xin chào! Mình là UniMate — trợ lý AI đồng hành cùng bạn trong hành trình đại học. Mình có thể giúp bạn tra cứu sổ tay sinh viên, tìm hiểu quy chế, xem thông tin học vụ và đưa ra những tư vấn phù hợp với tình trạng học tập của bạn.";
+
+const STAGES = {
+  routing: "Đang xác định dữ liệu cần dùng…",
+  retrieving: "Đang truy xuất dữ liệu…",
+  analyzing: "Đang phân tích…",
+};
+const SOURCE_DATE = new Intl.DateTimeFormat("vi-VN", {
+  dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Ho_Chi_Minh",
+});
+const CONTEXT_TOOLS = new Set([
+  "get_student_profile", "get_student_grades", "get_student_schedule", "get_exam_schedule",
+  "get_tuition", "get_training_score", "get_curriculum", "get_graduation_status", "get_announcements",
+]);
+const CONTEXT_TOPICS = new Set([
+  "học bổng khuyến khích học tập", "điều kiện tốt nghiệp và xếp loại tốt nghiệp",
+  "quy định điểm rèn luyện", "số tín chỉ được đăng ký", "quy định đánh giá kết quả học tập",
+  "cảnh báo kết quả học tập",
+  "quy định miễn giảm học phí", "quy định học lại và học cải thiện",
+]);
+
+function safeContext(value) {
+  if (!value || typeof value !== "object") return null;
+  return {
+    tools: Array.isArray(value.tools) ? value.tools.filter((tool) => CONTEXT_TOOLS.has(tool)).slice(0, 4) : [],
+    handbook_topic: CONTEXT_TOPICS.has(value.handbook_topic) ? value.handbook_topic : null,
+    schedule_date: typeof value.schedule_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.schedule_date)
+      ? value.schedule_date : null,
+  };
+}
+
+function element(tag, text = "", attrs = {}) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+  node.textContent = text;
+  return node;
+}
+
+class WidgetError extends Error {}
+class SessionError extends WidgetError {}
+
+function apiUrl(value) {
+  const url = new URL(value, location.href);
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) ||
+      url.username || url.password || url.hash || url.search) {
+    throw new WidgetError("Địa chỉ API của trợ lý chưa hợp lệ.");
+  }
+  return url;
+}
+
+function sourceDetails(data) {
+  const details = document.createDocumentFragment();
+  if (data.page_source) {
+    const source = data.page_source;
+    const stamp = new Date(source.captured_at);
+    const date = Number.isFinite(stamp.getTime()) ? " · " + SOURCE_DATE.format(stamp) : "";
+    details.append(element("p", "Trang đang xem: " + source.title + (source.term ? " · Kỳ " + source.term : "") + date));
+  }
+  if (data.sources?.length) {
+    const handbook = element("details");
+    handbook.append(element("summary", "Trích dẫn sổ tay"));
+    const list = element("ul");
+    for (const source of data.sources) {
+      const scope = [
+        source.article != null && "Điều " + source.article,
+        source.clauses?.length && "Khoản " + source.clauses.join(", "),
+        source.page_start != null && "Trang " + source.page_start +
+          (source.page_end && source.page_end !== source.page_start ? "–" + source.page_end : ""),
+      ].filter(Boolean);
+      const item = element("li", [source.article_title || source.chapter_title || source.part_title, ...scope].filter(Boolean).join(" · ") || "Sổ tay sinh viên");
+      for (const evidence of source.evidence ?? []) item.append(element("p", evidence));
+      list.append(item);
+    }
+    handbook.append(list);
+    details.append(handbook);
+  }
+  if (data.live_sources?.length) {
+    const portal = element("details");
+    portal.append(element("summary", "Nguồn dữ liệu cổng sinh viên"));
+    const list = element("ul");
+    for (const source of data.live_sources) {
+      const stamp = new Date(source.retrieved_at);
+      const time = source.retrieved_at && Number.isFinite(stamp.getTime()) ? " · " + SOURCE_DATE.format(stamp) : "";
+      list.append(element("li", source.label + (source.status === "ok" ? "" : " · Chưa có kết quả") + time));
+    }
+    portal.append(list);
+    details.append(portal);
+  }
+  return details;
+}
+
+async function readReply(response, showStatus) {
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new SessionError("Phiên cổng sinh viên chưa có quyền hoặc đã hết hạn.");
+    }
+    throw new WidgetError("Dịch vụ trợ lý hoặc cổng sinh viên đang gián đoạn. Hãy thử lại.");
+  }
+  if (!response.headers.get("content-type")?.includes("application/x-ndjson") || !response.body) {
+    throw new WidgetError("Máy chủ trả về phản hồi không đúng định dạng.");
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  let result;
+  function consume(line) {
+    if (!line.trim()) return;
+    const item = JSON.parse(line);
+    if (item.type === "status" && STAGES[item.stage]) showStatus(STAGES[item.stage]);
+    if (item.type === "error") throw new WidgetError("Trợ lý gặp lỗi khi xử lý câu hỏi. Hãy thử lại.");
+    if (item.type === "result") result = item.data;
+  }
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += value;
+      if (pending.length > 1_000_000) throw new WidgetError("Phản hồi từ trợ lý vượt quá giới hạn.");
+      let lineEnd;
+      while ((lineEnd = pending.indexOf("\n")) >= 0) {
+        consume(pending.slice(0, lineEnd));
+        pending = pending.slice(lineEnd + 1);
+      }
+    }
+    consume(pending);
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  if (typeof result?.answer !== "string") throw new WidgetError("Kết nối đóng trước khi có câu trả lời.");
+  return result;
+}
+
+class UniGuideChat extends HTMLElement {
+  #owner = null;
+  #id = null;
+  #context = null;
+  #pending = null;
+  #restore = null;
+  #log;
+  #panel;
+  #launcher;
+  #error;
+  #status;
+  #input;
+  #send;
+
+  constructor() {
+    super();
+    const root = this.attachShadow({ mode: "open" });
+    root.append(element("link", "", { rel: "stylesheet", href: new URL("./uniguide-widget.css", import.meta.url) }));
+    this.#panel = element("section", "", {
+      id: "uniguide-panel", class: "panel", hidden: "", role: "dialog", "aria-labelledby": "uniguide-title",
+    });
+    const header = element("header");
+    const minimize = element("button", "−", { type: "button", class: "icon-button", "aria-label": "Thu nhỏ", title: "Thu nhỏ" });
+    const close = element("button", "×", { type: "button", class: "icon-button", "aria-label": "Đóng và xóa cuộc trò chuyện", title: "Đóng cuộc trò chuyện" });
+    header.append(
+      element("img", "", { src: LOGO_URL, alt: "", class: "brand-logo" }),
+      element("strong", "UniMate AI", { id: "uniguide-title" }),
+      minimize,
+      close,
+    );
+    this.#log = element("div", "", { class: "log", role: "log", "aria-label": "Hội thoại" });
+    this.#status = element("p", "", { class: "status", role: "status" });
+    this.#error = element("p", "", { class: "status error", role: "alert", hidden: "" });
+    this.#input = element("textarea", "", { rows: "1", maxlength: "2000", placeholder: "Nhập câu hỏi…", "aria-label": "Câu hỏi của bạn" });
+    this.#send = element("button", "Gửi", { type: "submit", class: "send" });
+    const form = element("form");
+    form.append(this.#input, this.#send);
+    const feedback = element("div");
+    feedback.append(this.#status, this.#error);
+    this.#panel.append(header, this.#log, feedback, form);
+    this.#launcher = element("button", "", {
+      type: "button", class: "launcher", "aria-expanded": "false", "aria-controls": "uniguide-panel",
+    });
+    this.#launcher.append(element("img", "", {
+      src: LOGO_URL, alt: "", class: "brand-logo",
+    }), "Trợ lý UniMate");
+    root.append(this.#panel, this.#launcher);
+    this.#emptyLog();
+
+    this.#launcher.onclick = () => this.#setOpen(this.#panel.hidden, true);
+    minimize.onclick = () => this.#setOpen(false, true);
+    close.onclick = () => {
+      this.reset();
+      this.#launcher.focus();
+    };
+    this.#panel.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        this.#setOpen(false, true);
+      }
+    });
+    this.#input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        if (!this.#pending) form.requestSubmit();
+      }
+    });
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      void this.#submit();
+    };
+  }
+
+  connectedCallback() {
+    window.addEventListener("pagehide", this.#onPageHide);
+    window.addEventListener("pageshow", this.#onPageShow);
+    void this.#restoreSession();
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener("pagehide", this.#onPageHide);
+    window.removeEventListener("pageshow", this.#onPageShow);
+    this.#clearMemory();
+  }
+
+  // The host must call this immediately when its authenticated identity changes.
+  reset() {
+    this.#writeState(null);
+    this.#clearMemory();
+  }
+
+  #onPageHide = () => this.#clearMemory();
+  #onPageShow = (event) => {
+    if (event.persisted) void this.#restoreSession();
+  };
+
+  #clearMemory() {
+    this.#pending?.abort();
+    this.#restore?.abort();
+    this.#restore = this.#pending = null;
+    this.#id = this.#context = this.#owner = null;
+    this.#status.textContent = "";
+    this.#send.disabled = false;
+    this.#input.value = "";
+    this.#clearError();
+    this.#emptyLog();
+    this.#setOpen(false);
+  }
+
+  #key() {
+    return "uniguide.chat.v1:" + (this.getAttribute("storage-key") ||
+      [this.getAttribute("api-url"), this.getAttribute("auth-url")].join("|"));
+  }
+
+  #writeState(value) {
+    try {
+      if (value) sessionStorage.setItem(this.#key(), JSON.stringify(value));
+      else sessionStorage.removeItem(this.#key());
+    } catch {
+      // Embedding can continue when browser storage is disabled.
+    }
+  }
+
+  #persist() {
+    if (this.#owner && this.#id) {
+      this.#writeState({ owner: this.#owner, id: this.#id, context: this.#context, open: !this.#panel.hidden });
+    }
+  }
+
+  async #access(signal) {
+    let session;
+    if (typeof this.getAccess === "function") {
+      session = await this.getAccess({ signal });
+    } else {
+      const url = apiUrl(this.getAttribute("auth-url") || "/api/uniguide/widget-token");
+      if (url.origin !== location.origin) throw new WidgetError("Điểm cấp quyền phải cùng origin với website.");
+      const response = await fetch(url, {
+        method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error", signal,
+      });
+      if (response.status === 401 || response.status === 403) {
+        throw new SessionError("Phiên cổng sinh viên chưa có quyền hoặc đã hết hạn.");
+      }
+      if (!response.ok) {
+        throw new WidgetError("Không thể kiểm tra phiên cổng sinh viên lúc này.");
+      }
+      session = await response.json();
+    }
+    if (typeof session?.session_key !== "string" || !session.session_key || session.session_key.length > 256) {
+      throw new WidgetError("Website chưa cung cấp phiên truy cập cho trợ lý.");
+    }
+    return session;
+  }
+
+  #applySession(session, allowRestore) {
+    if (this.#owner === session.session_key) return;
+    this.#id = this.#context = null;
+    this.#emptyLog();
+    this.#owner = session.session_key;
+    let saved;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(this.#key()));
+    } catch {
+      // A fresh conversation is available without saved state.
+    }
+    if (saved?.owner === this.#owner && typeof saved?.id === "string" && /^[a-f\d-]{36}$/i.test(saved.id)) {
+      this.#id = saved.id;
+      this.#context = safeContext(saved.context);
+      if (this.#context) {
+        this.#emptyLog("Đã khôi phục chủ đề. Bạn có thể hỏi tiếp.");
+      }
+      if (allowRestore && saved.open) this.#setOpen(true);
+    } else {
+      this.#writeState(null);
+    }
+  }
+
+  async #restoreSession() {
+    this.#restore?.abort();
+    const controller = new AbortController();
+    this.#restore = controller;
+    try {
+      const session = await this.#access(controller.signal);
+      if (!controller.signal.aborted) this.#applySession(session, true);
+    } catch (error) {
+      if (!controller.signal.aborted && error instanceof SessionError) this.#writeState(null);
+      // The launcher stays available and authorization is retried on the next turn.
+    } finally {
+      if (this.#restore === controller) this.#restore = null;
+    }
+  }
+
+  #setOpen(open, focus = false) {
+    this.#panel.hidden = !open;
+    this.#launcher.setAttribute("aria-expanded", String(open));
+    if (focus) (open ? this.#input : this.#launcher).focus();
+    this.#persist();
+  }
+
+  #emptyLog(message = GREETING) {
+    this.#log.replaceChildren(element("p", message, { class: "message assistant" }));
+  }
+
+  #clearError() {
+    this.#error.textContent = "";
+    this.#error.hidden = true;
+  }
+
+  #appendResult(data) {
+    const article = element("article", "", { class: "message assistant" });
+    article.append(renderMarkdown(data.answer));
+    for (const table of data.page_tables ?? []) {
+      if (!table.rows.length) continue;
+      article.append(element("h3", "Màn hình · " + table.title), renderTable(table.columns, table.rows));
+      if (table.truncated) article.append(element("p", "Bảng màn hình đã được rút gọn."));
+    }
+    for (const table of data.tables ?? []) {
+      if (!table.rows.length) continue;
+      article.append(element("h3", table.title), renderTable(table.columns, table.rows));
+      if (table.truncated) article.append(element("p", "Bảng đã được rút gọn."));
+    }
+    article.append(sourceDetails(data));
+    const labels = {
+      gemini: "Định tuyến Gemini · Nguồn xử lý tại server",
+      offline: "Chế độ offline",
+      fallback: data.fallback_reason === "rate_limit"
+        ? "Gemini đang giới hạn lượt gọi · Đã dùng chế độ dự phòng"
+        : "Gemini không khả dụng · Đã dùng chế độ dự phòng",
+    };
+    if (Object.hasOwn(labels, data.mode)) article.append(element("p", labels[data.mode], { class: "status" }));
+    this.#log.append(article);
+    this.#scrollLog();
+  }
+
+  #scrollLog() {
+    while (this.#log.childElementCount > 25) this.#log.firstElementChild.remove();
+    this.#log.scrollTop = this.#log.scrollHeight;
+  }
+
+  async #submit() {
+    const question = this.#input.value.trim();
+    if (!question || this.#pending) return;
+    this.#restore?.abort();
+    const controller = new AbortController();
+    this.#pending = controller;
+    this.#send.disabled = true;
+    this.#clearError();
+    this.#status.textContent = "Đang kiểm tra quyền truy cập…";
+    const signal = controller.signal;
+    try {
+      const session = await this.#access(signal);
+      if (signal.aborted) return;
+      this.#applySession(session, false);
+      const url = apiUrl(this.getAttribute("api-url") || "/api/v1/agent/chat");
+      if (!session.access_token && url.origin !== location.origin) {
+        throw new WidgetError("Website chưa cấp mã truy cập cho API UniMate.");
+      }
+      url.pathname = url.pathname.replace(/\/$/, "") + "/stream";
+      this.#id ??= crypto.randomUUID();
+      this.#log.append(element("p", question, { class: "message user" }));
+      this.#scrollLog();
+      this.#input.value = "";
+      const headers = { "Content-Type": "application/json", Accept: "application/x-ndjson" };
+      if (session.access_token) headers.Authorization = "Bearer " + session.access_token;
+      const requestBody = { question, conversation_id: this.#id, context: this.#context };
+      if (typeof this.getPageContext === "function") {
+        const pageContext = this.getPageContext();
+        if (pageContext) requestBody.page_context = pageContext;
+      }
+      const response = await fetch(url, {
+        method: "POST", headers, credentials: "same-origin", cache: "no-store", redirect: "error", signal,
+        body: JSON.stringify(requestBody),
+      });
+      const result = await readReply(response, (message) => {
+        if (!signal.aborted) this.#status.textContent = message;
+      });
+      if (signal.aborted) return;
+      this.#context = safeContext(result.context);
+      this.#persist();
+      this.#appendResult(result);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof SessionError) {
+        this.#writeState(null);
+        this.#id = this.#context = this.#owner = null;
+        this.#input.value = "";
+        this.#emptyLog();
+      } else if (!this.#input.value) {
+        this.#input.value = question;
+      }
+      this.#error.textContent = error instanceof WidgetError
+        ? error.message : "Không thể kết nối với trợ lý. Hãy thử lại.";
+      this.#error.hidden = false;
+    } finally {
+      if (this.#pending === controller) {
+        this.#pending = null;
+        this.#status.textContent = "";
+        this.#send.disabled = false;
+      }
+    }
+  }
+}
+
+if (!customElements.get("uniguide-chat")) customElements.define("uniguide-chat", UniGuideChat);

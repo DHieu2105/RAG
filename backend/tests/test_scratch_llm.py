@@ -1,9 +1,12 @@
 import json
 from io import BytesIO
+from threading import Event
+from time import monotonic
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 import pytest
 
+from app.deadline import deadline_scope
 from app.rag.from_scratch.llm import (
     SYSTEM_PROMPT,
     generate_answer,
@@ -42,7 +45,9 @@ def test_generate_answer_gemini_success() -> None:
 
     request = mocked_urlopen.call_args.args[0]
     assert "https://generativelanguage.googleapis.com" in request.full_url
-    assert "key=test-key-123" in request.full_url
+    assert "?key=" not in request.full_url
+    assert request.get_header("X-goog-api-key") == "test-key-123"
+    assert 0 < mocked_urlopen.call_args.kwargs["timeout"] <= 12
     assert request.get_method() == "POST"
     assert request.get_header("Content-type") == "application/json"
 
@@ -116,7 +121,58 @@ def test_generate_answer_gemini_retries_transient_http_error() -> None:
 
     assert answer == "- Đã thử lại thành công."
     assert mocked_urlopen.call_count == 2
-    mocked_sleep.assert_called_once()
+    mocked_sleep.assert_called_once_with(0.5)
+
+
+@pytest.mark.parametrize(("status_code", "seconds"), [(429, 52), (503, 2)])
+def test_generate_answer_skips_retry_for_quota_or_insufficient_time(status_code, seconds) -> None:
+    error = HTTPError("url", status_code, "Upstream error", None, None)
+    with (
+        patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+        deadline_scope(monotonic() + seconds),
+        patch("app.rag.from_scratch.llm.urlopen", side_effect=error) as mocked_urlopen,
+        patch("time.sleep") as mocked_sleep,
+        pytest.raises(RuntimeError, match="Không thể gọi Gemini API"),
+    ):
+        generate_answer("Câu hỏi", "Ngữ cảnh")
+    mocked_urlopen.assert_called_once()
+    assert 0 < mocked_urlopen.call_args.kwargs["timeout"] <= min(seconds, 12)
+    mocked_sleep.assert_not_called()
+
+
+def test_generate_answer_skips_provider_after_request_deadline() -> None:
+    with (
+        patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+        deadline_scope(monotonic() - 1),
+        patch("app.rag.from_scratch.llm.urlopen") as mocked_urlopen,
+        pytest.raises(RuntimeError, match="Không thể gọi Gemini API"),
+    ):
+        generate_answer("Câu hỏi", "Ngữ cảnh")
+    mocked_urlopen.assert_not_called()
+
+
+def test_generate_answer_stops_waiting_on_stalled_upstream() -> None:
+    started = Event()
+    release_worker = Event()
+
+    def stalled_provider(request, timeout):
+        started.set()
+        release_worker.wait(timeout=5)
+        raise TimeoutError
+
+    with (
+        patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+        deadline_scope(monotonic() + 0.5),
+        patch("app.rag.from_scratch.llm.urlopen", side_effect=stalled_provider) as mocked_urlopen,
+    ):
+        try:
+            with pytest.raises(RuntimeError, match="Không thể gọi Gemini API"):
+                generate_answer("Câu hỏi", "Ngữ cảnh")
+            assert started.is_set()
+            assert not release_worker.is_set()
+            mocked_urlopen.assert_called_once()
+        finally:
+            release_worker.set()
 
 
 def test_system_prompt_rules() -> None:

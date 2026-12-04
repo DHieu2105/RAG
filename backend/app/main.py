@@ -3,10 +3,12 @@ import os
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
+from app.deadline import TURN_TIMEOUT, deadline_scope, phase_deadline
 
 load_dotenv()
 
 from app.routes.chat import router as chat_router
+from app.routes.agent import router as agent_router
 
 
 CORS_ORIGINS_ENV = "UNIGUIDE_CORS_ORIGINS"
@@ -25,8 +27,8 @@ def get_cors_origins() -> list[str]:
 
 
 app = FastAPI(
-    title="UniGuide AI API",
-    description="Backend API for the UniGuide AI student assistant.",
+    title="UniMate AI API",
+    description="Trợ lý học vụ thông minh, hỗ trợ tra cứu sổ tay sinh viên, truy xuất dữ liệu học vụ trực tiếp và tư vấn cá nhân hóa.",
     version="0.1.0",
 )
 
@@ -47,7 +49,10 @@ async def normalize_vercel_paths(request: Request, call_next):
             request.scope["path"] = path[len(prefix):]
             break
 
-    response = await call_next(request)
+    with deadline_scope(phase_deadline(TURN_TIMEOUT)):
+        response = await call_next(request)
+    if request.scope.get("path", "").rstrip("/") in {"/api/v1/agent/chat", "/api/v1/agent/chat/stream"}:
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -64,6 +69,7 @@ app.include_router(
     prefix="/api/v1/chat",
     tags=["Chat"],
 )
+app.include_router(agent_router, prefix="/api/v1/agent/chat", tags=["Portal chat"])
 
 
 @app.get("/", tags=["Health"])

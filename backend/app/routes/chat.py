@@ -3,10 +3,13 @@
 from functools import lru_cache
 from hmac import compare_digest
 import os
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 
+from app.agent.routing import fold
+from app.deadline import run_before_deadline
 from app.rag.from_scratch.bm25 import build_bm25_index
 from app.rag.from_scratch.index_store import INDEX_PATH, load_index, save_index
 from app.rag.from_scratch.pipeline import (
@@ -15,12 +18,21 @@ from app.rag.from_scratch.pipeline import (
     build_index,
     chat_with_sources,
 )
+from app.rag.from_scratch.query_understanding import normalize_query
 from app.schemas.chat import ChatRequest, ChatResponse
 
 
 rag_chat = chat_with_sources
 RETRIEVAL_MODE_ENV = "UNIGUIDE_RETRIEVAL_MODE"
 API_TOKEN_ENV = "UNIGUIDE_API_TOKEN"
+DIRECT_STUDENT_RECORD_REQUEST = re.compile(
+    r"(?:cho (?:toi|minh|em) (?:xem|biet) |xem )?"
+    r"(?:ma sinh vien|mssv|ho so(?: sinh vien)?|gpa(?: tich luy)?|bang diem|lich hoc|"
+    r"thoi khoa bieu|lich thi|hoc phi|cong no(?: hoc phi)?|diem ren luyen)"
+    r" (?:cua (?:toi|minh|em)|ca nhan)"
+    r"(?: (?:hien tai|hom nay|ngay mai|tuan nay|tuan sau|(?:hoc )?ky nay))?"
+    r"(?: (?:la (?:gi|bao nhieu)|bao nhieu|the nao|co gi|gom nhung gi))?[?.!]*"
+)
 
 
 def require_api_token(
@@ -79,9 +91,22 @@ def get_retrieval_mode() -> str:
     return mode
 
 
-@router.post("", response_model=ChatResponse)
-def chat_endpoint(request: ChatRequest) -> ChatResponse:
+@router.post("", name="chat_endpoint", response_model=ChatResponse)
+async def chat_endpoint_with_deadline(request: ChatRequest) -> ChatResponse:
     """Answer a student's question using the cached RAG index."""
+    try:
+        return await run_before_deadline(chat_endpoint, request)
+    except TimeoutError:
+        raise HTTPException(status_code=500, detail="Không thể xử lý câu hỏi.") from None
+
+
+def chat_endpoint(request: ChatRequest) -> ChatResponse:
+    if DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(request.question))):
+        return ChatResponse(
+            answer="UniMate Web không có quyền truy cập hồ sơ của bạn. "
+            "Hãy mở Trợ lý UniMate trong cổng sinh viên sau khi đăng nhập để tra cứu dữ liệu cá nhân."
+        )
+
     try:
         chunks, vectorizer, document_vectors = get_rag_index()
         retrieval_mode = get_retrieval_mode()

@@ -27,7 +27,7 @@ print("Đang khởi tạo BM25...")
 bm25 = build_bm25_index(chunks)
 
 print(f"Đã tải {len(chunks)} chunks")
-print("UniGuide AI Local Test sẵn sàng!")
+print("UniMate AI Local Test sẵn sàng!")
 print("Gõ exit để thoát.")
 
 while True:

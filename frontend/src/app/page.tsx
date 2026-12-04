@@ -1,10 +1,20 @@
 "use client";
 
-import { FormEvent, Fragment, MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, Fragment, MouseEvent as ReactMouseEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 
-const APP_NAME = "Unimate";
-const LOGO_SRC = "/logo.png";
+const APP_NAME = "UniMate";
+const LOGO_SRC = "/icons/unimate.svg";
+
+function readTheme(): "light" | "dark" {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function subscribeToTheme(onChange: () => void) {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+  return () => observer.disconnect();
+}
 
 const ICONS = {
   bookCard: "/icons/book-card.svg",
@@ -185,7 +195,6 @@ function Sidebar({
   collapsed,
   conversations,
   activeConversationId,
-  backendStatus,
   onNewChat,
   onSelectConversation,
   onDeleteConversation,
@@ -195,7 +204,6 @@ function Sidebar({
   collapsed: boolean;
   conversations: Conversation[];
   activeConversationId: string | null;
-  backendStatus: "checking" | "online" | "offline";
   onNewChat: () => void;
   onSelectConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void;
@@ -209,16 +217,15 @@ function Sidebar({
           <div className="brand-logo-container">
             <Image
               src={LOGO_SRC}
-              alt="Logo Sổ tay Sinh viên"
+              alt=""
               width={38}
               height={38}
-              className="utc-logo-img"
               unoptimized
             />
           </div>
           <div className="brand-copy">
             <strong>{APP_NAME}</strong>
-            <span>SỔ TAY SINH VIÊN</span>
+            <span>Người bạn đồng hành trong hành trình đại học.</span>
           </div>
         </div>
 
@@ -431,10 +438,9 @@ function Topbar({
         <div className="mobile-logo-container">
           <Image
             src={LOGO_SRC}
-            alt="Logo Sổ tay Sinh viên"
+            alt=""
             width={28}
             height={28}
-            className="utc-logo-img"
             unoptimized
           />
         </div>
@@ -445,7 +451,8 @@ function Topbar({
       </div>
 
       <div className="breadcrumbs">
-        <span className="breadcrumb-school">Sổ tay Sinh viên</span>
+        <Image src={LOGO_SRC} alt="" width={24} height={24} unoptimized />
+        <span className="breadcrumb-school">{APP_NAME}</span>
         <span className="breadcrumb-divider">/</span>
         <strong>Cố vấn học vụ & quy chế</strong>
       </div>
@@ -578,10 +585,9 @@ function AssistantAnswer({ answer, sources = [] }: { answer: string; sources?: S
       <div className="assistant-avatar">
         <Image
           src={LOGO_SRC}
-          alt={APP_NAME}
+          alt=""
           width={26}
           height={26}
-          className="utc-avatar-img"
           unoptimized
         />
       </div>
@@ -698,7 +704,7 @@ function SourcePanel({
       <div className="document-card">
         <div className="document-icon">
           <Image
-            src={LOGO_SRC}
+            src="/logo.png"
             alt="Sổ tay Sinh viên"
             width={28}
             height={28}
@@ -787,7 +793,7 @@ export default function Home() {
   const [conversations, setConversations] = useState<Conversation[]>(defaultConversations);
   const [storageReady, setStorageReady] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const theme = useSyncExternalStore<"light" | "dark">(subscribeToTheme, readTheme, () => "light");
   const [backendStatus, setBackendStatus] = useState<"checking" | "online" | "offline">("checking");
   const requestId = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -816,18 +822,9 @@ export default function Home() {
     };
   }, []);
 
-  useEffect(() => {
-    const savedTheme = window.localStorage.getItem("utc-assistant-theme") as "light" | "dark" | null;
-    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const initialTheme = savedTheme ?? (prefersDark ? "dark" : "light");
-    setTheme(initialTheme);
-    document.documentElement.setAttribute("data-theme", initialTheme);
-  }, []);
-
   function toggleTheme() {
-    const nextTheme = theme === "light" ? "dark" : "light";
+    const nextTheme = readTheme() === "light" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", nextTheme);
-    setTheme(nextTheme);
     try {
       window.localStorage.setItem("utc-assistant-theme", nextTheme);
     } catch {}
@@ -1002,7 +999,6 @@ export default function Home() {
         collapsed={sidebarCollapsed}
         conversations={conversations}
         activeConversationId={activeConversationId}
-        backendStatus={backendStatus}
         onNewChat={startNewChat}
         onSelectConversation={selectConversation}
         onDeleteConversation={deleteConversation}
@@ -1035,12 +1031,11 @@ export default function Home() {
                   </div>
 
                   <h1 className="hero-title">
-                    Chào bạn, mình là <span className="hero-title-highlight">{APP_NAME}</span>
+                    Xin chào! Mình là <span className="hero-title-highlight">{APP_NAME}</span>
                   </h1>
 
                   <p className="intro">
-                    Hệ thống AI hỗ trợ sinh viên tra cứu chính xác quy chế đào tạo tín chỉ,
-                    học bổng, điểm rèn luyện và điều kiện tốt nghiệp từ <strong>Sổ tay sinh viên</strong>.
+                    Mình có thể giúp bạn tra cứu <strong>Sổ tay sinh viên</strong>, tìm hiểu quy chế và đối chiếu thông tin học vụ.
                   </p>
 
                   <div className="suggestions-grid">
@@ -1110,7 +1105,7 @@ export default function Home() {
                       })}
                       {loading && (
                         <div className="loading-message-card">
-                          <div className="loading-pulse-dot" />
+                          <Image className="loading-logo" src={LOGO_SRC} alt="" width={28} height={28} unoptimized />
                           <div className="loading-copy">
                             <strong>{APP_NAME} đang đối chiếu dữ liệu...</strong>
                             <span>Đang trích xuất quy chế và điều khoản từ Sổ tay sinh viên</span>

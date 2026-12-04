@@ -14,16 +14,15 @@ export async function GET() {
     url.search = "";
     url.hash = "";
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    const bypass = url.protocol === "https:" && !url.username && !url.password
+      ? process.env.UNIGUIDE_BACKEND_VERCEL_BYPASS_SECRET?.trim() : "";
 
     const res = await fetch(url.toString(), {
       method: "GET",
-      signal: controller.signal,
+      ...(bypass ? { headers: { "x-vercel-protection-bypass": bypass }, redirect: "error" } : {}),
+      signal: AbortSignal.timeout(8000),
       cache: "no-store",
     });
-
-    clearTimeout(timer);
 
     if (res.ok) {
       return NextResponse.json({ status: "online" });

@@ -9,8 +9,10 @@ const beVietnamPro = Be_Vietnam_Pro({
 });
 
 export const metadata: Metadata = {
-  title: "Unimate — Trợ lý Sổ tay Sinh viên",
-  description: "Unimate - Trợ lý AI tra cứu quy chế đào tạo tín chỉ, học bổng, điểm rèn luyện và học vụ từ Sổ tay sinh viên.",
+  title: "UniMate AI — Trợ lý học vụ",
+  applicationName: "UniMate AI",
+  description: "Trợ lý học vụ thông minh, hỗ trợ tra cứu sổ tay sinh viên, truy xuất dữ liệu học vụ trực tiếp và tư vấn cá nhân hóa.",
+  icons: { icon: { url: "/icons/unimate.svg", type: "image/svg+xml", sizes: "any" } },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -19,7 +21,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem("utc-assistant-theme")||(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.setAttribute("data-theme",t);}catch(e){}})()`,
+            __html: `(function(){var saved;try{saved=localStorage.getItem("utc-assistant-theme");}catch(e){}var theme=saved==="dark"||saved==="light"?saved:(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.setAttribute("data-theme",theme);})()`,
           }}
         />
       </head>

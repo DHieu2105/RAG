@@ -98,6 +98,26 @@ def test_chat_endpoint_uses_cached_index() -> None:
     assert mocked_rag_chat.call_args.args[0] == "Câu hỏi 2?"
 
 
+def test_web_direct_record_requests_do_not_load_handbook_or_reach_agent() -> None:
+    with patch("app.routes.chat.get_rag_index") as mocked_index:
+        for question in ("Mã sinh viên của tôi là gì?", "GPA cua minh bao nhieu?", "Lịch học cá nhân ngày mai?"):
+            response = chat_endpoint(ChatRequest(question=question))
+            assert "không có quyền truy cập hồ sơ" in response.answer
+            assert response.sources == []
+    mocked_index.assert_not_called()
+
+
+def test_web_keeps_handbook_retrieval_for_personal_policy_questions() -> None:
+    question = "Theo quy định, tôi có đủ điều kiện nhận học bổng không?"
+    with (
+        patch("app.routes.chat.get_rag_index", return_value=([], object(), [])),
+        patch("app.routes.chat.get_bm25_index"),
+        patch("app.routes.chat.rag_chat", return_value="Quy định học bổng.") as mocked_rag_chat,
+    ):
+        assert chat_endpoint(ChatRequest(question=question)).answer == "Quy định học bổng."
+    assert mocked_rag_chat.call_args.args[0] == question
+
+
 def test_chat_endpoint_hides_internal_errors() -> None:
     get_rag_index.cache_clear()
 
