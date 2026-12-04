@@ -89,6 +89,43 @@ def ask(portal, headers, question, *, previous=None, suffix="", **extra):
     return requests.post(portal[1] + "/api/v1/agent/chat" + suffix, json=body, headers=headers, timeout=20)
 
 
+def test_vercel_rewrite_preserves_public_paths_and_the_stream_endpoint(portal, monkeypatch):
+    rag = portal[1]
+    vercel_headers = {"X-Matched-Path": "/api/index.py"}
+    path = "/api/v1/agent/chat/stream"
+    payload = {"question": "Quy định xét học bổng như thế nào?", "conversation_id": str(uuid4())}
+
+    for url, params in ((rag + path, {}), (rag + "/api/index.py", {"__unimate_route": path})):
+        response = requests.post(url, params=params, headers=vercel_headers, json=payload, timeout=5)
+        assert response.status_code == 401
+        assert response.headers["Cache-Control"] == "no-store"
+
+    api = requests.get(
+        rag + "/api/index.py", params={"__unimate_route": "/openapi.json"},
+        headers=vercel_headers, timeout=5,
+    )
+    assert "post" in api.json()["paths"][path]
+
+    monkeypatch.setenv("UNIGUIDE_API_TOKEN", "local-web-test-token")
+    web = requests.post(
+        rag + "/api/index.py", params={"__unimate_route": "/api/v1/chat"},
+        headers=vercel_headers, json={"question": payload["question"]}, timeout=5,
+    )
+    assert web.status_code == 401
+
+    headers = {**auth(portal), **vercel_headers}
+    response = requests.post(
+        rag + "/api/index.py", params={"__unimate_route": path},
+        headers=headers, json=payload, timeout=5,
+    )
+    assert response.status_code == 200
+    assert response.headers["Content-Type"].startswith("application/x-ndjson")
+    events = [json.loads(line) for line in response.iter_lines()]
+    assert events[0]["type"] == "status"
+    assert events[-1]["type"] == "result"
+    assert events[-1]["data"]["sources"]
+
+
 def test_web_returns_existing_error_when_retrieval_exceeds_deadline(portal, monkeypatch):
     release_worker = Event()
     retrieval_started = Event()
