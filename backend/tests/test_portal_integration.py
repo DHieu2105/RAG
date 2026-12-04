@@ -216,6 +216,71 @@ def test_hybrid_scholarship_has_both_sources_and_multiple_tools(portal):
     assert "trước khi kết luận" in result["answer"]
 
 
+def test_short_grade_question_shows_available_first_semester_components(portal):
+    user = auth(portal)
+    faults = portal[2]
+    faults["/v1/me/grades"] = lambda: JSONResponse({
+        "gpa": None, "earned_credits": 0, "current_term": 1, "courses": [],
+        "semesters": [{
+            "number": 1, "label": "2026–2027 · HK1 · Kỳ 1", "gpa": None,
+            "courses": [{
+                "code": "MA101", "course": "Giải tích 1", "credits": 3, "score": None,
+                "components": {"attendance": 8.5, "midterm": 0, "final": None},
+            }],
+        }],
+    })
+    try:
+        result = ask(portal, user, "điểm kì này").json()
+        assert result["query_type"] == "live"
+        assert not result["sources"]
+        assert [source["tool"] for source in result["live_sources"]] == ["get_student_grades"]
+        assert "chưa có điểm tổng kết và GPA chính thức" in result["answer"]
+        assert result["tables"][0]["rows"] == [["MA101", "Giải tích 1", 3, 8.5, 0, "—", "—"]]
+
+        previous = ask(portal, user, "điểm kì trc").json()
+        assert previous["query_type"] == "live"
+        assert "chưa có dữ liệu học kỳ trước" in previous["answer"]
+        assert not previous["tables"]
+    finally:
+        faults.pop("/v1/me/grades", None)
+
+
+@pytest.mark.parametrize("question", ["điểm kì trc", "điểm kì học trước"])
+def test_relative_grade_question_reads_only_the_previous_semester(portal, question):
+    user = auth(portal)
+    published = {
+        "code": "MA102", "course": "Đại số tuyến tính", "credits": 3,
+        "score": 6.5, "grade_point": 2.5, "passed": True, "term_number": 2,
+        "components": {"attendance": 7.5, "midterm": 6.5, "final": 6.0},
+    }
+    faults = portal[2]
+    faults["/v1/me/grades"] = lambda: JSONResponse({
+        "gpa": 2.5, "earned_credits": 6, "current_term": 3,
+        "courses": [{**published, "code": "MA101", "term_number": 1}, published],
+        "semesters": [{"number": 2, "label": "2025–2026 · HK2 · Kỳ 2", "gpa": 2.5, "courses": [published]}],
+    })
+    try:
+        result = ask(
+            portal, user, question,
+            page_context={
+                "page": "grades", "title": "Bảng điểm", "term": 1,
+                "captured_at": datetime.now(ACADEMIC_TZ).isoformat(),
+            },
+        ).json()
+        assert result["query_type"] == "live"
+        assert result["page_source"] is None
+        assert "Học kỳ 2: GPA **2.50/4**" in result["answer"]
+        assert result["tables"][0]["rows"] == [["MA102", "Đại số tuyến tính", 3, 7.5, 6.5, 6.0, 6.5]]
+    finally:
+        faults.pop("/v1/me/grades", None)
+
+
+def test_semester_grade_policy_stays_in_handbook():
+    plan = plan_question("Quy định tính GPA học kỳ này như thế nào?", ConversationContext())
+    assert plan.handbook
+    assert not plan.tools
+
+
 def test_updates_are_read_again_without_restarting(portal):
     user = auth(portal, "SV-DEMO-03")
     question = "GPA hiện tại của tôi bao nhiêu?"

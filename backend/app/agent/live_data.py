@@ -47,12 +47,27 @@ class Grade(PortalData):
     attempt_type: Literal["first", "retake", "improvement"] | None = None
 
 
+class GradeComponents(PortalData):
+    attendance: Points | None = None
+    midterm: Points | None = None
+    final: Points | None = None
+
+
+class SemesterCourse(PortalData):
+    code: Code
+    course: Title
+    credits: Count
+    score: Points | None = None
+    components: GradeComponents | None = None
+
+
 class Semester(PortalData):
     number: Annotated[int, Field(ge=1, le=40)]
     label: Title
     gpa: Annotated[float, Field(ge=0, le=4)] | None = None
     earned_credits: Count = 0
     cumulative_credits: Count | None = None
+    courses: list[SemesterCourse] = Field(default_factory=list)
 
 
 class Grades(PortalData):
@@ -260,6 +275,53 @@ def _historical_grades(data: Grades, plan: Plan, result: LiveResult) -> None:
                           [[g.term_number, g.code, g.course, g.credits, g.score] for g in attempts])
 
 
+def _term_grade_details(data: Grades, *, previous: bool, result: LiveResult) -> None:
+    current = data.current_term
+    if current is None or current < 1:
+        result.summary = "API chưa cung cấp học kỳ hiện tại để xác định kỳ cần tra cứu."
+        return
+
+    term = current - 1 if previous else current
+    if term == 0:
+        result.summary = "Bạn đang ở kỳ 1 và chưa có dữ liệu học kỳ trước."
+        return
+
+    label = "Kỳ trước" if previous else "Kỳ hiện tại"
+    semester = next((item for item in data.semesters if item.number == term), None)
+    courses = semester.courses if semester else []
+    if not courses:
+        courses = [
+            SemesterCourse(code=grade.code, course=grade.course, credits=grade.credits, score=grade.score)
+            for grade in data.courses if grade.term_number == term
+        ]
+    if not courses:
+        result.summary = f"{label} (kỳ {term}) chưa có dữ liệu bảng điểm."
+        return
+
+    if semester and semester.gpa is not None:
+        _semester_result(data, term, False, result)
+    elif all(course.score is None for course in courses):
+        result.summary = f"{label} (kỳ {term}) chưa có điểm tổng kết và GPA chính thức."
+    else:
+        result.summary = f"{label} (kỳ {term}) chưa có GPA chính thức."
+
+    def cell(mark: float | None) -> float | str:
+        return "—" if mark is None else mark
+
+    rows = []
+    for course in courses:
+        marks = course.components or GradeComponents()
+        rows.append([
+            course.code, course.course, course.credits,
+            cell(marks.attendance), cell(marks.midterm), cell(marks.final), cell(course.score),
+        ])
+    title = semester.label if semester else f"Kỳ {term}"
+    result.table = _table(
+        LiveTool.GRADES, f"Bảng điểm · {title}",
+        ["Mã HP", "Học phần", "TC", "Chuyên cần", "Giữa kỳ", "Cuối kỳ", "Tổng kết / 10"], rows,
+    )
+
+
 def _semester_comparison(data: Grades, result: LiveResult) -> None:
     published = sorted((term for term in data.semesters if term.gpa is not None), key=lambda term: term.number)
     if not published:
@@ -305,6 +367,8 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
                 result.grades_by_code[grade.code] = grade
         if plan.academic_view == "semester_grades":
             _semester_comparison(data, result)
+        elif plan.academic_view in ("current_grades", "previous_grades"):
+            _term_grade_details(data, previous=plan.academic_view == "previous_grades", result=result)
         elif plan.academic_view in ("previous", "year_courses", "year_grades"):
             _historical_grades(data, plan, result)
         elif plan.term:
