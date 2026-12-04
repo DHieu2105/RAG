@@ -1,4 +1,6 @@
 import os
+import re
+from urllib.parse import parse_qsl, urlencode
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,6 +14,8 @@ from app.routes.agent import router as agent_router
 
 
 CORS_ORIGINS_ENV = "UNIGUIDE_CORS_ORIGINS"
+VERCEL_ENTRYPOINTS = ("/api/index.py", "/api/index", "/index.py")
+VERCEL_ROUTE_PARAM = "__unimate_route"
 
 
 def get_cors_origins() -> list[str]:
@@ -35,23 +39,31 @@ app = FastAPI(
 
 @app.middleware("http")
 async def normalize_vercel_paths(request: Request, call_next):
-    """Restore original path if Vercel serverless proxy mangles it."""
-    matched_path = request.headers.get("x-matched-path")
-    if matched_path and matched_path != request.scope.get("path"):
-        request.scope["path"] = matched_path
+    """Use the path captured by the Vercel rewrite when it rewrites the ASGI path."""
+    scope = request.scope
+    path = scope["path"]
+    query_string = scope.get("query_string", b"")
+    if path in ("/", *VERCEL_ENTRYPOINTS) and VERCEL_ROUTE_PARAM.encode() in query_string:
+        query = parse_qsl(query_string.decode("latin-1"), keep_blank_values=True)
+        original = next((value for name, value in query if name == VERCEL_ROUTE_PARAM), "")
+        if re.fullmatch(r"/[A-Za-z0-9._/-]*", original) and not original.startswith("//"):
+            path = original
+            scope["query_string"] = urlencode(
+                [(name, value) for name, value in query if name != VERCEL_ROUTE_PARAM]
+            ).encode("ascii")
 
-    path = request.scope.get("path", "")
-    for prefix in ("/api/index.py", "/api/index", "/index.py"):
-        if path == prefix:
-            request.scope["path"] = "/"
+    for prefix in VERCEL_ENTRYPOINTS:
+        if path == prefix or path.startswith(prefix + "/"):
+            path = path[len(prefix):] or "/"
             break
-        elif path.startswith(prefix + "/"):
-            request.scope["path"] = path[len(prefix):]
-            break
+
+    if path != scope["path"]:
+        scope["path"] = path
+        scope["raw_path"] = path.encode("utf-8")
 
     with deadline_scope(phase_deadline(TURN_TIMEOUT)):
         response = await call_next(request)
-    if request.scope.get("path", "").rstrip("/") in {"/api/v1/agent/chat", "/api/v1/agent/chat/stream"}:
+    if path.rstrip("/") in {"/api/v1/agent/chat", "/api/v1/agent/chat/stream"}:
         response.headers["Cache-Control"] = "no-store"
     return response
 
