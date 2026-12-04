@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kiểm thử nhúng UniMate AI</title>
+  <link rel="icon" href="/widget/icons/unimate.svg" type="image/svg+xml">
+  <style>
+    body { margin: 0; color: #0f172a; background: #f8fafc; font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 620px; margin: 8vh auto; padding: 24px; }
+    nav a + a { margin-left: 14px; }
+    a { color: #1d4ed8; }
+    fieldset { display: flex; flex-wrap: wrap; gap: 8px; border: 0; padding: 0; }
+    select, button { font: inherit; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="Trang kiểm thử">
+      <a href="/">Trang 1</a>
+      <a href="/second.html">Trang 2</a>
+    </nav>
+    <h1 id="heading">Kiểm thử nhúng UniMate AI</h1>
+    <p>Chọn tài khoản giả lập. Hỏi về lịch học ngày mai, sau đó chuyển trang và hỏi tiếp “Còn buổi chiều thì sao?”.</p>
+    <form id="login">
+      <fieldset>
+        <label for="account">Tài khoản demo</label>
+        <select id="account" required></select>
+        <button type="submit">Dùng tài khoản</button>
+        <button type="button" id="logout">Thoát</button>
+      </fieldset>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+  <script type="module">
+    const form = document.querySelector("#login");
+    const fieldset = form.querySelector("fieldset");
+    const accounts = document.querySelector("#account");
+    const logout = document.querySelector("#logout");
+    const status = document.querySelector("#status");
+    const otherTabs = new BroadcastChannel("uniguide-demo-auth");
+    let widget;
+    if (location.pathname === "/second.html") {
+      document.querySelector("#heading").textContent = "Trang 2 · Kiểm thử ngữ cảnh";
+    }
+
+    async function showSession() {
+      const response = await fetch("/demo/accounts", { cache: "no-store" });
+      if (!response.ok) throw new Error("Không lấy được danh sách tài khoản demo.");
+      const data = await response.json();
+      accounts.replaceChildren(...data.accounts.map(({ id, name }) => new Option(name, id)));
+      if (data.current) accounts.value = data.current;
+      logout.disabled = !data.current;
+      status.textContent = data.current ? "Đang dùng tài khoản " + accounts.selectedOptions[0].text + "." : "Hãy chọn một tài khoản demo.";
+    }
+
+    async function changeSession(path, body) {
+      fieldset.disabled = true;
+      widget?.reset();
+      try {
+        const response = await fetch(path, {
+          method: "POST",
+          headers: body ? { "Content-Type": "application/json" } : {},
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        if (!response.ok) throw new Error("Không thể cập nhật phiên demo.");
+        otherTabs.postMessage("session-changed");
+        await showSession();
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        fieldset.disabled = false;
+      }
+    }
+
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      void changeSession("/demo/login", { account: accounts.value });
+    };
+    logout.onclick = () => { void changeSession("/demo/logout"); };
+    otherTabs.onmessage = () => {
+      widget?.reset();
+      showSession().catch((error) => { status.textContent = error.message; });
+    };
+
+    try {
+      await showSession();
+      const response = await fetch("/demo/config", { cache: "no-store" });
+      if (!response.ok) throw new Error("Không lấy được cấu hình widget.");
+      const config = await response.json();
+      await import(config.widget_url);
+      widget = document.createElement("uniguide-chat");
+      widget.setAttribute("api-url", config.api_url);
+      widget.setAttribute("auth-url", "/demo/widget-token");
+      document.body.append(widget);
+    } catch {
+      status.textContent = "Không tải được widget. Kiểm tra máy chủ demo và địa chỉ tệp widget.";
+    }
+  </script>
+</body>
+</html>

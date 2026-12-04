@@ -2,9 +2,32 @@
 node_modules/
 .next/
 __pycache__/
+*.py[cod]
+.pytest_cache/
 .env
 .env.*
 !.env.example
+
+# Local runtime, hosting metadata and credentials
+.runtime/
+.vercel/
+*.log
+*.log.*
+*.pid
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials.json
+
+# The browser-based student portal is a separate local demo.
+Student-Portal-Demo/
 
 # Raw PDFs
 data/raw/*

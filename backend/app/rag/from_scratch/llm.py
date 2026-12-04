@@ -10,6 +10,15 @@ from urllib.request import Request, urlopen
 
 from dotenv import load_dotenv
 
+from app.deadline import phase_deadline, remaining_seconds, run_upstream_before_deadline
+
+
+SYNTHESIS_TIMEOUT = 16.0
+ATTEMPT_TIMEOUT = 12.0
+RETRY_DELAY = 0.5
+MIN_RETRY_WINDOW = 3.0
+TRANSIENT_STATUS = {500, 502, 503, 504}
+
 
 def _ensure_env() -> None:
     backend_env = Path(__file__).resolve().parents[3] / ".env"
@@ -23,13 +32,14 @@ _ensure_env()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
-SYSTEM_PROMPT = """Bạn là trợ lý học vụ thông minh hỗ trợ sinh viên giải đáp quy chế, quy định từ Sổ tay sinh viên.
+SYSTEM_PROMPT = """Bạn là UniMate, trợ lý học vụ thông minh hỗ trợ sinh viên giải đáp quy chế, quy định từ Sổ tay sinh viên.
 
 Quy tắc trả lời BẮT BUỘC:
 1. TRẢ LỜI NGẮN GỌN, SÚC TÍCH, ĐI THẲNG VÀO TRỌNG TÂM CÂU HỎI. Tuyệt đối không mở bài, chào hỏi hay giải thích lan man dài dòng.
 2. Trình bày bằng các gạch đầu dòng rõ ràng (- ...). Mỗi ý bắt buộc phải trên một dòng riêng biệt, không viết liền khối.
 3. ĐIỀU KHOẢN TRÍCH DẪN: Ở cuối mỗi gạch đầu dòng, BẮT BUỘC ghi rõ căn cứ quy định trong ngoặc đơn dựa trên metadata của [Tài liệu tham khảo], ví dụ: *(Khoản 1 Điều 15, Trang 25)* hoặc *(Điều 11, Trang 23)* hoặc *(Phần 2.7, Trang 50)*.
 4. Chỉ sử dụng thông tin có trong [Tài liệu tham khảo]. Giữ nguyên các con số, ngưỡng điểm, số tín chỉ, mốc thời gian và điều kiện bắt buộc. Tuyệt đối không suy đoán hay thêm thắt ngoài tài liệu.
+   Sổ tay nêu quy định chung. Không dùng nội dung sổ tay hoặc lịch sử hội thoại để khẳng định mã sinh viên, điểm, lịch, công nợ hoặc kết quả xét duyệt của người hỏi. Với câu hỏi kết hợp, nêu quy định có căn cứ và thông tin hồ sơ cần được xác minh.
 5. Nếu tài liệu tham khảo hoàn toàn không có thông tin liên quan hoặc không thể trả lời, hãy trả lời chính xác:
    "Không tìm thấy thông tin liên quan trong sổ tay sinh viên."
 """
@@ -47,7 +57,7 @@ def _request_gemini(
     if not api_key:
         raise ValueError("Chưa cấu hình GEMINI_API_KEY trong .env")
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
     contents: list[dict[str, Any]] = []
     if history:
@@ -78,33 +88,33 @@ def _request_gemini(
     request = Request(
         url,
         data=request_body,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
 
-    max_retries = 3
-    for attempt in range(max_retries):
+    deadline = phase_deadline(SYNTHESIS_TIMEOUT)
+    error_message = "Không thể gọi Gemini API."
+    for attempt in range(2):
+        attempt_deadline = min(deadline, phase_deadline(ATTEMPT_TIMEOUT))
+        timeout = remaining_seconds(attempt_deadline)
+        if timeout <= 0 or (attempt > 0 and timeout < MIN_RETRY_WINDOW):
+            raise RuntimeError(error_message)
         try:
-            with urlopen(request, timeout=90) as response:
-                response_data = json.load(response)
+            response_data = run_upstream_before_deadline(
+                lambda seconds: _load_response(request, seconds), attempt_deadline,
+            )
             break
-        except Exception as exc:
-            is_transient = False
-            if isinstance(exc, HTTPError) and exc.code in (429, 500, 502, 503, 504):
-                is_transient = True
-            elif isinstance(exc, URLError):
-                is_transient = True
-            if is_transient and attempt < max_retries - 1:
-                time.sleep(1.5 * (attempt + 1))
-                continue
-            error_msg = f"Lỗi gọi Gemini API: {exc}"
-            if hasattr(exc, "read"):
-                try:
-                    error_msg += f" - {exc.read().decode('utf-8')}"
-                except Exception:
-                    pass
-            print(f"[Gemini Error] {error_msg}")
-            raise RuntimeError(error_msg) from exc
+        except HTTPError as exc:
+            retryable = exc.code in TRANSIENT_STATUS
+            exc.close()
+        except (URLError, TimeoutError):
+            retryable = True
+        except (OSError, ValueError):
+            raise RuntimeError(error_message) from None
+        # Keep quota responses and permanent failures out of the retry loop.
+        if not retryable or attempt > 0 or remaining_seconds(deadline) < RETRY_DELAY + MIN_RETRY_WINDOW:
+            raise RuntimeError(error_message)
+        time.sleep(RETRY_DELAY)
 
     candidates = response_data.get("candidates", [])
     if candidates and "content" in candidates[0]:
@@ -113,6 +123,11 @@ def _request_gemini(
             return parts[0]["text"].strip()
 
     return "Không nhận được phản hồi từ Gemini API."
+
+
+def _load_response(request: Request, timeout: float) -> dict:
+    with urlopen(request, timeout=timeout) as response:
+        return json.load(response)
 
 
 def generate_answer(

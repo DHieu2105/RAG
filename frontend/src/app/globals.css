@@ -48,7 +48,7 @@
   --sidebar-active-border: #bfdbfe;
   --sidebar-active-color: #2563eb;
   --sidebar-card-bg: #f8fafc;
-  --sidebar-subbrand: #d97706;
+  --sidebar-subbrand: #475569;
 
   /* Component Surfaces */
   --topbar-bg: rgba(255, 255, 255, 0.94);
@@ -80,7 +80,7 @@
    Dark Mode Theme Tokens ([data-theme="dark"])
    ========================================================================== */
 [data-theme="dark"] {
-  --brand-bg: #090e17;
+  --brand-bg: #0f172a;
   --brand-surface: #111a2e;
   --brand-surface-subtle: #17233d;
   --brand-surface-hover: #1e2d4d;
@@ -124,7 +124,7 @@
   --sidebar-active-border: rgba(96, 165, 250, 0.45);
   --sidebar-active-color: #60a5fa;
   --sidebar-card-bg: rgba(255, 255, 255, 0.04);
-  --sidebar-subbrand: var(--brand-amber-light);
+  --sidebar-subbrand: #60a5fa;
 
   /* Surfaces */
   --topbar-bg: rgba(11, 19, 34, 0.94);
@@ -272,11 +272,9 @@ button {
 
 .brand-copy span {
   color: var(--sidebar-subbrand);
-  font-size: 8.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  line-height: 1.2;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 /* New Chat Button */
@@ -1123,9 +1121,9 @@ button {
   flex: 0 0 34px;
   border-radius: 9px;
   overflow: hidden;
-  background: #ffffff;
+  background: var(--brand-surface);
   padding: 1px;
-  border: 1.5px solid var(--brand-amber-light);
+  border: 1px solid var(--brand-blue-border);
   box-shadow: 0 3px 10px rgba(15, 23, 42, 0.1);
 }
 
@@ -1388,17 +1386,8 @@ button {
   box-shadow: var(--brand-shadow-sm);
 }
 
-.loading-pulse-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--brand-blue);
-  animation: pulseBlue 1.6s infinite ease-in-out;
-}
-
-@keyframes pulseBlue {
-  0%, 100% { box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.25); }
-  50% { box-shadow: 0 0 0 8px rgba(59, 130, 246, 0.05); }
+.loading-logo {
+  flex: 0 0 auto;
 }
 
 .loading-copy {

@@ -1,4 +1,4 @@
-﻿$root = "C:\Users\DHyo\RAG\RAG-simple"
+﻿$root = $PSScriptRoot
 $envFile = Join-Path $root "frontend\.env.local"
 
 if (-not (Test-Path $envFile)) {
@@ -25,7 +25,7 @@ $env:UNIGUIDE_RETRIEVAL_MODE = "hybrid"
 
 Set-Location (Join-Path $root "backend")
 
-Write-Host "Starting UniGuide AI Backend..."
+Write-Host "Starting UniMate AI Backend..."
 Write-Host "Retrieval: Hybrid"
 Write-Host "Address: http://127.0.0.1:8000"
 
