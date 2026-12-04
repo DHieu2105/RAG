@@ -124,6 +124,17 @@ def _model_plan(question: str, previous: ConversationContext, page: PageContext 
 
 
 def _academic_request(text: str, personal: bool) -> tuple[str | None, tuple[int, ...]]:
+    grade_period = re.search(
+        r"\b(?:gpa|bang diem|diem(?: so| trung binh)?|ket qua hoc tap)"
+        r"(?:\s+(?:cua\s+)?(?:toi|minh|em))?\s+(?:hoc\s+)?k[yi](?:\s+hoc)?"
+        r"\s+(nay|hien tai|truoc|trc)\b",
+        text,
+    )
+    if grade_period and not re.search(
+        r"\b(?:quy dinh|quy che|cach tinh|cach quy doi|dieu kien|toi da|toi thieu|so sanh|so voi)\b", text,
+    ):
+        return ("previous_grades" if grade_period[1] in ("truoc", "trc") else "current_grades"), ()
+
     years = {"nhat": 1, "hai": 2, "ba": 3, "tu": 4, "bon": 4, "nam": 5}
     mentioned = tuple(dict.fromkeys(years.get(word, int(word) if word.isdigit() else 0)
                      for word in re.findall(r"\bnam (nhat|hai|ba|tu|bon|nam|[1-5])\b", text)))
@@ -243,6 +254,8 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
         selected_tools = {
             "position": [LiveTool.PROFILE],
             "previous": [LiveTool.GRADES],
+            "current_grades": [LiveTool.GRADES],
+            "previous_grades": [LiveTool.GRADES],
             "year_courses": [LiveTool.GRADES],
             "year_grades": [LiveTool.GRADES],
             "semester_grades": [LiveTool.GRADES],
