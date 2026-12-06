@@ -1,36 +1,22 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# UniMate Frontend
 
-## Getting Started
+Web Next.js độc lập và host asset của UniMate Widget. Web gửi câu hỏi sổ tay đến proxy tại `POST /api/chat`. Proxy chuyển sang FastAPI bằng token server. Cổng sinh viên dùng API Agent và Bearer phiên riêng cho Widget.
 
-First, run the development server:
+## Chạy và kiểm tra
 
-```bash
+```powershell
+npm ci
+if (!(Test-Path .env.local)) { Copy-Item .env.example .env.local }
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm run lint
+node --test tests/uniguide-widget.test.mjs
+npm run build
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Điền `UNIGUIDE_BACKEND_URL` và `UNIGUIDE_API_TOKEN` bên server. Khi chạy `npm run dev`, có thể dùng Backend HTTP local. Bản production dùng origin HTTPS. Nếu Backend có Vercel Deployment Protection, thêm `UNIGUIDE_BACKEND_VERCEL_BYPASS_SECRET` chỉ ở môi trường server. Xem `GET /api/health` để kiểm tra đường từ Next đến Backend.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Vercel và Widget
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Chọn Root Directory `frontend`, preset Next.js, Node.js 24.x, lệnh cài `npm ci` và lệnh build `npm run build`. Route proxy khai báo `maxDuration = 60` và gọi Backend với deadline 56 giây. Build dùng font Be Vietnam Pro qua `next/font/google`.
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Các asset phục vụ từ `public` gồm `/uniguide-widget.js`, `/uniguide-markdown.js`, `/uniguide-widget.css`, `/icons/unimate.svg`. `next.config.ts` cho phép CORS cho hai module JS. Các URL asset được nhúng phải truy cập được từ browser của Portal. [Mã nhúng và API](../EXPERIMENT_README.md) · [Hướng dẫn cấu hình đầy đủ](../README.md)

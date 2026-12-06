@@ -44,6 +44,8 @@ class Grade(PortalData):
     passed: bool
     term_number: int | None = None
     grade_point: Annotated[float, Field(ge=0, le=4)] | None = None
+    letter: str | None = None
+    included_in_gpa: bool | None = None
     attempt_type: Literal["first", "retake", "improvement"] | None = None
 
 
@@ -59,6 +61,7 @@ class SemesterCourse(PortalData):
     credits: Count
     score: Points | None = None
     components: GradeComponents | None = None
+    attempt_type: Literal["first", "retake", "improvement"] | None = None
 
 
 class Semester(PortalData):
@@ -67,13 +70,19 @@ class Semester(PortalData):
     gpa: Annotated[float, Field(ge=0, le=4)] | None = None
     earned_credits: Count = 0
     cumulative_credits: Count | None = None
+    cumulative_gpa: Annotated[float, Field(ge=0, le=4)] | None = None
     courses: list[SemesterCourse] = Field(default_factory=list)
+    academic_year: str | None = None
+    semester_in_year: int | None = None
+    status: str | None = None
 
 
 class Grades(PortalData):
     gpa: Annotated[float, Field(ge=0, le=4)] | None
     earned_credits: Count
     current_term: int | None = None
+    gpa_credits: Count | None = None
+    gpa_weighted_points: Annotated[float, Field(ge=0, le=40_000)] | None = None
     courses: list[Grade] = Field(default_factory=list)
     semesters: list[Semester] = Field(default_factory=list, max_length=40)
 
@@ -100,6 +109,7 @@ class Training(PortalData):
     term: Title | None = None
     score: Annotated[int, Field(ge=0, le=100)] | None = None
     term_number: int | None = None
+    current_term: int | None = None
     history: list["TrainingTerm"] = Field(default_factory=list, max_length=40)
 
 
@@ -125,6 +135,13 @@ class CurriculumCourse(PortalData):
     prerequisites: list[Code] = Field(default_factory=list)
     unmet_prerequisites: list[Code] = Field(default_factory=list)
     progress: str | None = None
+    kind: str | None = None
+    classification: str | None = None
+
+
+class GraduationAssessment(PortalData):
+    target_gpa: Annotated[float, Field(ge=0, le=4)]
+    remaining_gpa_required: Annotated[float, Field(ge=0)] | None = None
 
 
 class Graduation(PortalData):
@@ -136,6 +153,7 @@ class Graduation(PortalData):
     expected_credits: Count | None = None
     overdue_required: list[Title] = Field(default_factory=list)
     official_gpa: Annotated[float, Field(ge=0, le=4)] | None = None
+    assessment: GraduationAssessment | None = None
 
 
 class Announcements(PortalData):
@@ -167,6 +185,11 @@ class LiveResult:
     grades_by_code: dict[str, Grade] = field(default_factory=dict)
     exam_entries: CalendarRows = field(default_factory=list)
     term_grades: list[Grade] = field(default_factory=list)
+    selected_term: int | None = None
+    referenced_course: str | None = None
+    record: PortalData | None = None
+    calendar_entries: CalendarRows = field(default_factory=list)
+    selected_courses: list[SemesterCourse] = field(default_factory=list)
 
 
 def _table(tool: LiveTool, title: str, columns: list[str], rows: list) -> DataTable:
@@ -175,11 +198,12 @@ def _table(tool: LiveTool, title: str, columns: list[str], rows: list) -> DataTa
 
 def _selected_entries(entries: CalendarRows, plan: Plan, tool: LiveTool) -> CalendarRows:
     today = datetime.now(ACADEMIC_TZ).date()
-    entries = [entry for entry in entries if entry.date >= today]
-    if tool == LiveTool.SCHEDULE and plan.day:
+    if plan.day:
         entries = [entry for entry in entries if entry.date == plan.day]
-    if tool == LiveTool.SCHEDULE and plan.week_start:
+    elif plan.week_start:
         entries = [entry for entry in entries if plan.week_start <= entry.date < plan.week_start + timedelta(days=7)]
+    else:
+        entries = [entry for entry in entries if entry.date >= today]
     if tool == LiveTool.SCHEDULE and plan.period:
         start, end = {"sang": (0, 12), "chieu": (12, 18), "toi": (18, 24)}[plan.period]
         entries = [entry for entry in entries if start <= entry.start.hour < end]
@@ -195,6 +219,7 @@ def _gpa(rows: list[Grade]) -> Decimal | None:
 
 
 def _semester_result(data: Grades, term: int, compare: bool, result: LiveResult) -> None:
+    result.selected_term = term
     periods = [term - 1, term] if compare else [term]
     rows = []
     for number in periods:
@@ -282,6 +307,7 @@ def _term_grade_details(data: Grades, *, previous: bool, result: LiveResult) -> 
         return
 
     term = current - 1 if previous else current
+    result.selected_term = term
     if term == 0:
         result.summary = "Bạn đang ở kỳ 1 và chưa có dữ liệu học kỳ trước."
         return
@@ -339,6 +365,73 @@ def _semester_comparison(data: Grades, result: LiveResult) -> None:
                           f"đến kỳ {last.number} (**{last.gpa:.2f}/4**).")
 
 
+def _resolve_term(plan: Plan, current_term: int | None) -> int | None:
+    if plan.term is not None:
+        return plan.term
+    offset = {"previous": -1, "current": 0, "next": 1}.get(plan.term_reference)
+    return current_term + offset if current_term is not None and offset is not None else None
+
+
+def grade_term(plan: Plan, data: Grades) -> int | None:
+    if plan.academic_year and plan.semester_in_year:
+        return next((row.number for row in data.semesters
+                     if (row.academic_year or "").replace("–", "-") == plan.academic_year
+                     and row.semester_in_year == plan.semester_in_year), None)
+    return _resolve_term(plan, data.current_term)
+
+
+def _term_courses(data: Grades, plan: Plan, result: LiveResult) -> None:
+    term = grade_term(plan, data)
+    result.selected_term = term
+    if plan.intent == "course_review" and plan.course_code:
+        grade = next((row for row in data.courses if row.code == plan.course_code and row.term_number == term), None) if term is not None else (
+            result.grades_by_code.get(plan.course_code)
+        )
+        result.referenced_course = plan.course_code
+        result.summary = (f"**{grade.course}** có điểm **{grade.score:g}/10** và {'đã đạt' if grade.passed else 'chưa đạt'}."
+                          if grade else "Cổng chưa có kết quả chính thức của học phần này trong phạm vi được hỏi.")
+        return
+    if term == 0:
+        result.summary = "Bạn đang ở kỳ 1 và chưa có dữ liệu học kỳ trước."
+        return
+    if term is None and (plan.intent != "course_review" or plan.term_reference or plan.academic_year):
+        result.summary = "Bạn muốn xem các môn ở học kỳ nào?"
+        return
+    semester = next((item for item in data.semesters if item.number == term), None)
+    courses = semester.courses if semester else []
+    if term is None:
+        courses = list(result.grades_by_code.values())
+    elif not courses:
+        courses = [SemesterCourse(code=g.code, course=g.course, credits=g.credits, score=g.score)
+                   for g in data.courses if g.term_number == term]
+    if not courses:
+        result.summary = (f"Cổng sinh viên chưa có danh sách học phần của kỳ {term}." if term
+                          else "Bảng điểm chưa có điểm chính thức để so sánh các môn.")
+        return
+    if plan.intent == "course_review":
+        scored = [g for g in courses if g.score is not None]
+        if not scored:
+            result.summary = (f"Kỳ {term} chưa công bố điểm để so sánh các môn." if term
+                              else "Bảng điểm chưa có điểm chính thức để so sánh các môn.")
+            return
+        lowest = min(scored, key=lambda g: g.score)
+        scope = f"Trong kỳ {term}" if term else "Trong các điểm chính thức trên bảng điểm"
+        result.summary = (f"{scope}, **{lowest.course}** có điểm thấp nhất đã công bố "
+                          f"({lowest.score:g}/10). Điểm này cho thấy môn đáng xem lại, nhưng chưa xác định được độ khó của môn.")
+        result.referenced_course = lowest.code
+        return
+    period = f"kỳ trước (kỳ {term})" if plan.term_reference == "previous" else f"kỳ {term}"
+    result.selected_courses = courses
+    result.summary = f"Cổng sinh viên ghi nhận **{len(courses)} học phần** ở {period}."
+    pending = sum(g.score is None for g in courses)
+    result.analysis_fields = {"term": term, "courses": len(courses), "unpublished": pending}
+    if pending:
+        result.summary += f" Có {pending} môn chưa công bố điểm tổng kết."
+    result.table = _table(LiveTool.GRADES, f"Học phần ở {period}", ["Mã", "Học phần", "Tín chỉ", "Điểm / 10"],
+                          [[g.code, g.course, g.credits, g.score if g.score is not None else "Chưa công bố"]
+                           for g in courses])
+
+
 def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) -> None:
     if isinstance(data, Profile):
         if data.current_term and data.year and data.academic_year:
@@ -351,6 +444,7 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
         if plan.academic_view != "position" or not result.summary:
             result.table = _table(tool, "Hồ sơ", ["Họ tên", "Ngành", "Khóa"],
                                   [[data.display_name, data.program, data.cohort]])
+        result.analysis_fields = {"year": data.year, "term": data.current_term}
     elif isinstance(data, Grades):
         courses = [grade for grade in data.courses if not plan.failed_only or not grade.passed]
         gpa_label = f"GPA tích lũy **{data.gpa:.2f}/4**" if data.gpa is not None else "Chưa có GPA tích lũy chính thức"
@@ -365,8 +459,16 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
             current = result.grades_by_code.get(grade.code)
             if current is None or grade.score > current.score:
                 result.grades_by_code[grade.code] = grade
-        if plan.academic_view == "semester_grades":
+        if plan.intent in ("term_courses", "course_review"):
+            _term_courses(data, plan, result)
+        elif plan.academic_view == "semester_grades":
             _semester_comparison(data, result)
+        elif plan.intent == "term_grades" and (plan.term is not None or plan.academic_year):
+            selected = grade_term(plan, data)
+            if selected is None:
+                result.summary = "Cổng chưa có dữ liệu điểm cho học kỳ và năm học đã chọn."
+            else:
+                _semester_result(data, selected, plan.compare_previous, result)
         elif plan.academic_view in ("current_grades", "previous_grades"):
             _term_grade_details(data, previous=plan.academic_view == "previous_grades", result=result)
         elif plan.academic_view in ("previous", "year_courses", "year_grades"):
@@ -387,17 +489,22 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
             )
     elif isinstance(data, Calendar):
         entries = _selected_entries(data.entries, plan, tool)
+        result.calendar_entries = entries
         label = RESOURCES[tool].label
-        selected_date = f" ngày {plan.day:%d/%m/%Y}" if tool == LiveTool.SCHEDULE and plan.day else ""
+        selected_date = f" ngày {plan.day:%d/%m/%Y}" if plan.day else ""
+        if plan.week_start:
+            selected_date = f" từ {plan.week_start:%d/%m} đến {plan.week_start + timedelta(days=6):%d/%m/%Y}"
         period = {"sang": "buổi sáng", "chieu": "buổi chiều", "toi": "buổi tối"}.get(plan.period, "")
         if tool == LiveTool.SCHEDULE and period:
             selected_date += f" ({period})"
-        result.summary = f"{label}{selected_date} · **{len(entries)} mục**."
-        result.table = _table(
-            tool, f"{label}{selected_date}", ["Ngày", "Giờ", "Học phần", "Phòng"],
-            [[f"{item.date:%d/%m/%Y}", f"{item.start:%H:%M}–{item.end:%H:%M}", item.course, item.room]
-             for item in entries],
-        )
+        result.summary = (f"{label}{selected_date} · **{len(entries)} mục**." if entries
+                          else f"Cổng chưa ghi nhận {label.lower()}{selected_date}.")
+        if entries:
+            result.table = _table(
+                tool, f"{label}{selected_date}", ["Ngày", "Giờ", "Học phần", "Phòng"],
+                [[f"{item.date:%d/%m/%Y}", f"{item.start:%H:%M}–{item.end:%H:%M}", item.course, item.room]
+                 for item in entries],
+            )
         result.analysis_fields = {"entries": len(entries)}
         if tool == LiveTool.EXAMS:
             result.exam_entries = entries
@@ -405,12 +512,23 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
         formatted = f"{data.balance_vnd:,}".replace(",", ".")
         result.summary = f"Học phí còn phải nộp **{formatted} ₫**."
         result.table = _table(tool, "Học phí", ["Kỳ", "Còn phải nộp (VND)"], [[data.term, data.balance_vnd]])
+        result.analysis_fields = {"balance_vnd": data.balance_vnd}
     elif isinstance(data, Training):
-        period = next((item for item in data.history if item.term_number == plan.term), None) if plan.term else data
-        if period is None or period.score is None:
-            result.summary = f"Chưa có điểm rèn luyện cho học kỳ {plan.term}." if plan.term else "Chưa có điểm rèn luyện đã công bố."
+        term = _resolve_term(plan, data.current_term)
+        if plan.academic_year and plan.semester_in_year:
+            term = next((item.term_number for item in data.history
+                         if plan.academic_year in item.term.replace("–", "-")
+                         and re.search(rf"\bHK\s*{plan.semester_in_year}\b", item.term, re.I)), None)
+        result.selected_term = term
+        if term is None and (plan.term_reference or plan.academic_year):
+            result.summary = "Cổng chưa có dữ liệu để đối chiếu điểm rèn luyện của học kỳ bạn hỏi."
             return
-        result.summary = f"Điểm rèn luyện **{period.score}/100**."
+        period = next((item for item in data.history if item.term_number == term), None) if term else data
+        if period is None or period.score is None:
+            result.summary = f"Chưa có điểm rèn luyện cho học kỳ {term}." if term else "Chưa có điểm rèn luyện đã công bố."
+            return
+        term_label = f" kỳ {period.term_number}" if period.term_number else ""
+        result.summary = f"Điểm rèn luyện{term_label} **{period.score}/100**."
         result.analysis_fields = {"score": period.score, "term_number": period.term_number}
         result.table = _table(tool, "Điểm rèn luyện", ["Kỳ", "Điểm / 100"], [[period.term, period.score]])
     elif isinstance(data, Graduation):
@@ -471,11 +589,20 @@ def read_live(api: StudentAPI, tool: LiveTool, plan: Plan) -> LiveResult:
     try:
         raw, source.retrieved_at = api.read(tool)
         if raw:
-            _project(tool, MODELS[tool].model_validate(raw), plan, result)
+            result.record = MODELS[tool].model_validate(raw)
+            if not plan.analysis:
+                _project(tool, result.record, plan, result)
         else:
             source.status = "empty"
     except PortalError as exc:
         source.status = exc.status
     except ValidationError:
         source.status = "invalid_data"
+    return result
+
+
+def reproject_live(previous: LiveResult, plan: Plan) -> LiveResult:
+    result = LiveResult(previous.source, record=previous.record)
+    if result.record is not None and not plan.analysis:
+        _project(result.source.tool, result.record, plan, result)
     return result
