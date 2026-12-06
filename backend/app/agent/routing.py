@@ -322,7 +322,7 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
                     tools = list(model_tools)
                     handbook = model_handbook
                     topic = model_topic or topic
-                    screen = bool(page and model_page)
+                    screen = bool(page and model_page and page.page != "home")
                 if not model_tools and not handbook and not screen:
                     handbook = True
             elif personal_policy:
@@ -397,10 +397,16 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
     grade_summary_only = not detailed_grades and bool(
         scalar_gpa or (handbook and topic in (HandbookTopic.SCHOLARSHIP, HandbookTopic.GRADUATION))
     )
+    term_match = re.search(r"\b(?:hoc )?ky\s*(?:so\s*)?([1-9]\d?)\b", normalized)
+    explicit_term = int(term_match[1]) if term_match and int(term_match[1]) <= 40 else None
+    if explicit_term and not generic_policy and not academic_view and not tools:
+        tools = [LiveTool.GRADES]
+        handbook = False
+        screen = False
     return Plan(
         tuple(dict.fromkeys(tools))[:4], handbook, topic, day, period,
         bool(re.search(r"chua qua|chua dat|bi rot|khong dat|da (?:tung )?truot|no (?:mon|hoc phan)", normalized)),
-        follow_up, screen or term_question, page.term if page and term_question else None, compare, mode, week_start, reason,
+        follow_up, screen or term_question, explicit_term or (page.term if page and term_question else None), compare, mode, week_start, reason,
         academic_view, academic_years, grade_summary_only,
         bool(re.search(r"da (?:tung )?(?:truot|rot)|tung (?:truot|rot)|lich su", normalized)),
     )
