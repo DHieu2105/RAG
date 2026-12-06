@@ -14,6 +14,7 @@ ALIASES = {
     "kì": "kỳ", "ki": "kỳ", "hk": "học kỳ", "trc": "trước", "bn": "bao nhiêu", "bnh": "bao nhiêu",
     "ko": "không", "kh": "không", "k0": "không",
     "đk": "điều kiện", "dk": "điều kiện", "đki": "đăng ký",
+    "th": "trường hợp", "sv": "sinh viên", "hb": "học bổng", "tn": "tốt nghiệp", "đt": "đối tượng", "dt": "đối tượng",
     "kkht": "khuyến khích học tập", "tkb": "thời khóa biểu", "rl": "rèn luyện",
     "hki": "học kỳ một", "hkii": "học kỳ hai",
 }
@@ -57,7 +58,7 @@ PUBLIC_WORDS = frozenset("""
 ai bao bang bat bay ben bi bo bon buoc ca cach cac can cap canh cao cau chi chu
 cho chinh chua co cong cua cuoi cu dan dau day de den dieu diem doi du dung biet
 duoc duoi giam gi gia giai gio gioi gpa hai hanh hang han he hien hoc hoi
-hoac hoan hung khac khai khao khi khich kho khoa khoan khong ky ky luat
+hoac hoan hung hop khac khai khao khi khich kho khoa khoan khong ky ky luat
 lai lam la lan lap len lich loai luc luong mot mien muc muon nam nao nang neu
 nganh ngay nghe nghiep nguoi nha nhan nhap nhat nhieu nhu nhung noi nop
 o phan phap phi qua quy quyen quyet ra re ren rut sao sau sach san sinh so

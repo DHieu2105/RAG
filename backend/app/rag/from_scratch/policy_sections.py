@@ -184,11 +184,18 @@ def _answer_scopes(scopes: tuple[Scope, ...], prepared: list[dict], question: st
         article = f", Điều {scope.article}" if scope.article is not None else ""
         pages = f"{start}–{end}" if end and end != start else str(start)
         raw_excerpt = scope_excerpt(chunk, scope)
-        excerpt = re.sub(r"\s+(?=[a-zđ][.)]\s+[A-ZÀ-ỸĐ])", "\n\n", raw_excerpt)
+        split_lines = re.sub(r"\s+(?=[a-zđ][.)]\s+[A-ZÀ-ỸĐ])", "\n", raw_excerpt).splitlines()
+        if len(split_lines) > 1:
+            formatted = [split_lines[0].strip()] + [
+                f"- {line.strip()}" for line in split_lines[1:] if line.strip()
+            ]
+            excerpt = "\n".join(formatted)
+        else:
+            excerpt = raw_excerpt
         passages.append(f"{excerpt}\n\n*(Phần {scope.part}{article}, khoản {', '.join(map(str, clauses))}, trang {pages})*")
         source = {key: chunk.get(key) for key in ("part", "chapter", "article", "part_title", "chapter_title",
                                                  "article_title", "page_start", "page_end")}
-        claims = [line.strip() for line in excerpt.splitlines() if line.strip()]
+        claims = [line.lstrip("- ").strip() for line in excerpt.splitlines() if line.strip()]
         source.update(clauses=clauses, claims=claims or [raw_excerpt], evidence=[raw_excerpt])
         sources.append(source)
     if any(not scope.clauses.issubset(covered[scope]) for scope in scopes):
