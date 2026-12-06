@@ -15,6 +15,10 @@ ALIASES = {
     "ko": "không", "kh": "không", "k0": "không",
     "đk": "điều kiện", "dk": "điều kiện", "đki": "đăng ký",
     "th": "trường hợp", "sv": "sinh viên", "hb": "học bổng", "tn": "tốt nghiệp", "đt": "đối tượng", "dt": "đối tượng",
+    "hphi": "học phí", "drl": "điểm rèn luyện", "đrl": "điểm rèn luyện",
+    "ctdt": "chương trình đào tạo", "ctđt": "chương trình đào tạo",
+    "cbht": "cảnh báo học tập", "tbtl": "trung bình tích lũy", "tbhk": "trung bình học kỳ",
+    "cdr": "chuẩn đầu ra", "cđr": "chuẩn đầu ra",
     "kkht": "khuyến khích học tập", "tkb": "thời khóa biểu", "rl": "rèn luyện",
     "hki": "học kỳ một", "hkii": "học kỳ hai",
 }

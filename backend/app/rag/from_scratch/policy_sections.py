@@ -94,11 +94,17 @@ def policy_scopes(question: str) -> tuple[Scope, ...]:
     scopes = []
     if re.search(r"\bhoc phi\b", text) and re.search(r"\b(mien|giam)\b", text):
         clauses = set()
-        if re.search(r"\bmien\b", text):
+        if re.search(r"\bmien\b|\b100\s*%", text):
             clauses.add(1)
         if re.search(r"\bgiam\b", text):
-            rates = {int(rate) for rate in re.findall(r"\b(50|70)\s*%", text)}
-            clauses.update({50: 3, 70: 2}[rate] for rate in (rates or {50, 70}))
+            rates = {int(rate) for rate in re.findall(r"\b(50|70|100)\s*%", text)}
+            if 100 in rates:
+                clauses.add(1)
+                rates.discard(100)
+            if rates:
+                clauses.update({50: 3, 70: 2}[rate] for rate in rates)
+            elif not re.search(r"\b100\s*%", text):
+                clauses.update({2, 3})
         scopes.append(Scope("2.6", 3, frozenset(clauses)))
     if "hoc bong" in text:
         if scholarship_overview(question):

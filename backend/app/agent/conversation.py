@@ -60,7 +60,7 @@ ACKNOWLEDGMENT = re.compile(
 )
 
 META_FOLLOWUP = re.compile(
-    r"\b(?:noi\s+ngan\s+gon|tom\s+tat\s+lai|ngan\s+gon\s+lai|giai\s+thich\s+(?:ro|de\s+hieu)\s+hon|"
+    r"\b(?:noi\s+ngan\s+gon|tom\s+tat(?:\s+lai|\s+ngan\s+gon)?|ngan\s+gon\s+lai|giai\s+thich\s+(?:ro|de\s+hieu)\s+hon|"
     r"y\s+(?:ban|may)\s+la\s+(?:sao|gi)|hieu\s+roi|chua\s+hieu|noi\s+lai\s+xem|cu\s+the\s+hon)\b"
 )
 

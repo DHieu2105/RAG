@@ -29,7 +29,7 @@ TOPICS = {
 }
 TOOL_PATTERNS = {
     LiveTool.PROFILE: r"ho so|thong tin ca nhan",
-    LiveTool.GRADES: r"\bgpa\b|bang diem|diem trung binh|ket qua hoc tap|mon.{0,20}(?:chua qua|chua dat|bi rot|can cai thien)|cai thien.{0,20}mon|no (?:mon|hoc phan)",
+    LiveTool.GRADES: r"\bgpa\b|bang diem|diem trung binh|ket qua hoc tap|mon.{0,20}(?:chua qua|chua dat|khong dat|bi rot|can cai thien)|cai thien.{0,20}mon|no (?:mon|hoc phan)|(?:chua qua|chua dat|khong dat|bi rot).{0,20}mon",
     LiveTool.SCHEDULE: r"lich hoc|thoi khoa bieu|co (?:lop|tiet|lich|hoc) (?:khong|nao)|hoc mon gi",
     LiveTool.EXAMS: r"lich thi|ngay thi|phong thi|on tap|thi mon gi",
     LiveTool.TUITION: r"hoc phi",
