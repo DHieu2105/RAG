@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .chat import ChatResponse, ProcessingInfo
+from .chat import ChatMessage, ChatResponse, ProcessingInfo
 
 
 class LiveTool(StrEnum):
@@ -104,6 +104,7 @@ class AgentRequest(BaseModel):
 
     question: str = Field(min_length=1, max_length=2000)
     conversation_id: UUID
+    history: list[ChatMessage] = Field(default_factory=list, max_length=12)
     context: ConversationContext | None = None
     page_context: "PageContext | None" = None
 

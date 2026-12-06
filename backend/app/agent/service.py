@@ -4,7 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Iterator
 import re
 
-from app.agent.conversation import conversational_reply, strip_greeting_prefix
+from app.agent.conversation import (
+    conversational_llm_reply,
+    get_conversation_history,
+    needs_conversational_llm,
+    record_conversation_turn,
+    strip_greeting_prefix,
+)
 from app.agent.handbook import answer_handbook, search_student_handbook
 from app.agent.academic_analysis import SCENARIO_POLICY_QUERY, analyze
 from app.agent.data_lookup import execute_lookup
@@ -118,33 +124,58 @@ def _status(plan: Plan, live: list[LiveResult], handbook: ChatResponse, has_page
 
 def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentResponse]:
     previous = request.context or ConversationContext()
-    if reply := conversational_reply(request.question, portal=True):
-        yield AgentResponse(
+    raw_question = request.question
+    conversation_id = str(request.conversation_id)
+    history = get_conversation_history(conversation_id, [m.model_dump() for m in request.history])
+
+    def _finish(response: AgentResponse) -> AgentResponse:
+        record_conversation_turn(conversation_id, raw_question, response.answer)
+        return response
+
+    if needs_conversational_llm(raw_question, history):
+        answer, gen_mode = conversational_llm_reply(raw_question, history, portal=True)
+        yield _finish(AgentResponse(
             conversation_id=request.conversation_id, context=previous, query_type="knowledge",
-            status="ok", answer=reply, mode="gemini",
-            processing=ProcessingInfo(planner_mode="rules", generation_mode="local"),
-        )
+            status="ok", answer=answer, mode="gemini" if gen_mode == "gemini" else "offline",
+            processing=ProcessingInfo(
+                planner_mode="gemini" if gen_mode == "gemini" else "rules",
+                generation_mode=gen_mode,
+                model=configured_model() if gen_mode == "gemini" else None,
+            ),
+        ))
         return
-    cleaned = strip_greeting_prefix(request.question)
-    if cleaned and cleaned != request.question:
+    cleaned = strip_greeting_prefix(raw_question)
+    if cleaned and cleaned != raw_question:
         request = request.model_copy(update={"question": cleaned})
     if requests_another_student(request.question):
-        yield AgentResponse(
+        yield _finish(AgentResponse(
             conversation_id=request.conversation_id, context=previous, query_type="live", status="forbidden",
             answer="Bạn chỉ có quyền truy xuất dữ liệu của tài khoản đang xác thực.",
-        )
+        ))
         return
     yield {"type": "status", "stage": "routing"}
     page = request.page_context
     plan = plan_question(request.question, previous, page)
+    if plan.conversational:
+        answer, gen_mode = conversational_llm_reply(raw_question, history, portal=True)
+        yield _finish(AgentResponse(
+            conversation_id=request.conversation_id, context=previous, query_type="knowledge",
+            status="ok", answer=answer, mode="gemini" if gen_mode == "gemini" else "offline",
+            processing=ProcessingInfo(
+                planner_mode="gemini",
+                generation_mode=gen_mode,
+                model=configured_model() if gen_mode == "gemini" else None,
+            ),
+        ))
+        return
     if plan.lookup_error:
-        yield AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
-                            answer=plan.lookup_error, context=ConversationContext())
+        yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
+                                    answer=plan.lookup_error, context=ConversationContext()))
         return
     if not plan.tools and not plan.page and not policy_scope(request.question) and is_personal_record_lookup(request.question):
-        yield AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
-                            answer="Mình chưa xác định đủ mục dữ liệu hoặc điều kiện bạn muốn tra cứu. Hãy nêu trường thông tin, mã môn, học kỳ hoặc khoảng ngày; dữ liệu cá nhân cần được đọc từ cổng của phiên hiện tại.",
-                            context=ConversationContext())
+        yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
+                                    answer="Mình chưa xác định đủ mục dữ liệu hoặc điều kiện bạn muốn tra cứu. Hãy nêu trường thông tin, mã môn, học kỳ hoặc khoảng ngày; dữ liệu cá nhân cần được đọc từ cổng của phiên hiện tại.",
+                                    context=ConversationContext()))
         return
     yield {"type": "status", "stage": "retrieving", "groups": list(plan.tools), "handbook": plan.handbook,
            "page": plan.page, "mode": plan.mode, "fallback_reason": plan.fallback_reason}
@@ -166,13 +197,13 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         context = plan.context()
         if len(outcomes) == 1 and outcomes[0].context:
             context.lookup = outcomes[0].context
-        yield AgentResponse(
+        yield _finish(AgentResponse(
             conversation_id=request.conversation_id, query_type=plan.query_type, status=status,
             answer="\n\n".join(answers), live_sources=[item.source for item in live],
             tables=[t for o in outcomes for t in o.tables], context=context,
             mode=plan.mode, fallback_reason=plan.fallback_reason,
             page_source=PageSource(**page.model_dump(exclude={"tables", "text", "filters"})) if plan.page and page else None,
-        )
+        ))
         return
     policy_question = rewrite(request.question)
     if plan.analysis and plan.analysis.operation in ("scenario", "project_credits"):
@@ -229,13 +260,13 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
             processing.planner_mode = plan.mode
             processing.model = processing.model or configured_model()
             processing.planner_fallback_reason = plan.fallback_reason
-        yield AgentResponse(
+        yield _finish(AgentResponse(
             conversation_id=request.conversation_id, query_type=plan.query_type, status=status,
             answer=answer, sources=handbook.sources, live_sources=[item.source for item in live],
             tables=outcome.tables, context=context, processing=processing,
             mode=plan.mode, fallback_reason=plan.fallback_reason,
             page_source=PageSource(**page.model_dump(exclude={"tables", "text", "filters"})) if plan.page and page else None,
-        )
+        ))
         return
     sections = []
     page_source = None
@@ -276,7 +307,7 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         processing.planner_fallback_reason = plan.fallback_reason
     if live and processing.generation_mode == "none":
         processing.generation_mode = "local"
-    yield AgentResponse(
+    yield _finish(AgentResponse(
         conversation_id=request.conversation_id,
         query_type=plan.query_type,
         status=("unavailable" if handbook_error and not has_page and not any(item.source.status == "ok" for item in live)
@@ -286,4 +317,4 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         tables=[item.table for item in live if item.table is not None],
         context=plan.context(), processing=processing,
         mode=plan.mode, fallback_reason=plan.fallback_reason, page_source=page_source, page_tables=page_tables,
-    )
+    ))

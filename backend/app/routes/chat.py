@@ -8,7 +8,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 
-from app.agent.conversation import OUT_OF_SCOPE_ANSWER, conversational_reply, strip_greeting_prefix
+from app.agent.conversation import (
+    OUT_OF_SCOPE_ANSWER,
+    conversational_llm_reply,
+    needs_conversational_llm,
+    strip_greeting_prefix,
+)
 from app.agent.routing import fold, requests_another_student
 from app.agent.understanding import rewrite
 from app.deadline import run_before_deadline
@@ -133,8 +138,13 @@ def chat_endpoint(request: ChatRequest) -> ChatResponse:
     )
     if requests_another_student(request.question):
         return ChatResponse(answer="Bạn chỉ có quyền truy xuất dữ liệu của tài khoản đang xác thực trong cổng sinh viên.")
-    if reply := conversational_reply(request.question, portal=False):
-        return ChatResponse(answer=reply, processing=ProcessingInfo(planner_mode="rules", generation_mode="local"))
+    history = [message.model_dump() for message in request.history]
+    if needs_conversational_llm(request.question, history):
+        answer, gen_mode = conversational_llm_reply(request.question, history, portal=False)
+        return ChatResponse(
+            answer=answer,
+            processing=ProcessingInfo(planner_mode="gemini" if gen_mode == "gemini" else "rules", generation_mode=gen_mode),
+        )
 
     question = rewrite(strip_greeting_prefix(request.question) or request.question)
     if is_personal_record_lookup(question) or DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(question))):

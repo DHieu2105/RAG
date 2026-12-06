@@ -153,8 +153,13 @@ def _request_gemini(
     candidates = response_data.get("candidates", [])
     if candidates and "content" in candidates[0]:
         parts = candidates[0]["content"].get("parts", [])
-        if parts and "text" in parts[0]:
-            return parts[0]["text"].strip()
+        texts = [
+            part["text"]
+            for part in parts
+            if isinstance(part, dict) and "text" in part and not part.get("thought")
+        ]
+        if texts:
+            return "".join(texts).strip()
 
     return "Không nhận được phản hồi từ Gemini API."
 
