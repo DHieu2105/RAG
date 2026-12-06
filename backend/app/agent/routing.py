@@ -9,7 +9,7 @@ import re
 from app.agent.gemini_plan import PlanningError, select_sources as _request_gemini
 from app.agent.analysis_requests import AnalysisRequest, parse_analysis
 from app.agent.data_queries import DataQuery, LookupRequest, _dates, parse_lookup
-from app.agent.understanding import rewrite
+from app.agent.understanding import fold, rewrite
 from app.rag.from_scratch.policy_sections import policy_scope
 from app.rag.from_scratch.query_understanding import has_personal_reference
 from app.schemas.agent import ConversationContext, HandbookTopic, LiveTool, PageContext
