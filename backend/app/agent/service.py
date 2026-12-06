@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Iterator
 import re
 
+from app.agent.conversation import conversational_reply, strip_greeting_prefix
 from app.agent.handbook import answer_handbook, search_student_handbook
 from app.agent.academic_analysis import SCENARIO_POLICY_QUERY, analyze
 from app.agent.data_lookup import execute_lookup
@@ -117,6 +118,16 @@ def _status(plan: Plan, live: list[LiveResult], handbook: ChatResponse, has_page
 
 def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentResponse]:
     previous = request.context or ConversationContext()
+    if reply := conversational_reply(request.question, portal=True):
+        yield AgentResponse(
+            conversation_id=request.conversation_id, context=previous, query_type="knowledge",
+            status="ok", answer=reply, mode="gemini",
+            processing=ProcessingInfo(planner_mode="rules", generation_mode="local"),
+        )
+        return
+    cleaned = strip_greeting_prefix(request.question)
+    if cleaned and cleaned != request.question:
+        request = request.model_copy(update={"question": cleaned})
     if requests_another_student(request.question):
         yield AgentResponse(
             conversation_id=request.conversation_id, context=previous, query_type="live", status="forbidden",

@@ -8,21 +8,24 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 
+from app.agent.conversation import OUT_OF_SCOPE_ANSWER, conversational_reply, strip_greeting_prefix
 from app.agent.routing import fold, requests_another_student
 from app.agent.understanding import rewrite
 from app.deadline import run_before_deadline
 from app.rag.from_scratch.bm25 import build_bm25_index
 from app.rag.from_scratch.index_store import INDEX_PATH, load_index, save_index
 from app.rag.from_scratch.pipeline import (
+    AnswerState,
     HYBRID_RETRIEVAL_MODE,
     SUPPORTED_RETRIEVAL_MODES,
     _prepare_chat_context,
     build_index,
     chat_with_sources,
+    classify_answer_state,
 )
 from app.rag.from_scratch.policy_sections import Scope, scope_excerpt
 from app.rag.from_scratch.query_understanding import has_personal_reference, is_personal_record_lookup, normalize_query
-from app.schemas.chat import ChatRequest, ChatResponse, ChatSource
+from app.schemas.chat import ChatRequest, ChatResponse, ChatSource, ProcessingInfo
 
 
 rag_chat = chat_with_sources
@@ -130,8 +133,10 @@ def chat_endpoint(request: ChatRequest) -> ChatResponse:
     )
     if requests_another_student(request.question):
         return ChatResponse(answer="Bạn chỉ có quyền truy xuất dữ liệu của tài khoản đang xác thực trong cổng sinh viên.")
+    if reply := conversational_reply(request.question, portal=False):
+        return ChatResponse(answer=reply, processing=ProcessingInfo(planner_mode="rules", generation_mode="local"))
 
-    question = rewrite(request.question)
+    question = rewrite(strip_greeting_prefix(request.question) or request.question)
     if is_personal_record_lookup(question) or DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(question))):
         return ChatResponse(answer=web_limit)
 
@@ -180,6 +185,8 @@ def chat_endpoint(request: ChatRequest) -> ChatResponse:
                         result["sources"] += [source.model_dump() for source in classification]
         if has_personal_reference(question):
             result["answer"] = web_limit + ("\n\n" + result["answer"] if result.get("sources") else "")
+        elif not result.get("sources") and classify_answer_state(result.get("answer", "")) == AnswerState.NO_RELEVANT_DOCUMENT:
+            result["answer"] = OUT_OF_SCOPE_ANSWER
         return ChatResponse(**result)
     except Exception as exc:
         raise HTTPException(

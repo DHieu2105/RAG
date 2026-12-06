@@ -25,7 +25,7 @@ from .grounding import (
     validate_claim_faithfulness,
 )
 from .index_store import INDEX_PATH, load_index, save_index
-from .llm import generate_answer
+from .llm import _request_gemini, generate_answer
 from .preprocessing import preprocess_pages
 from .query_processing import (
     generate_answer_requirements,
@@ -75,6 +75,8 @@ def classify_answer_state(answer: str) -> AnswerState:
         "không tìm thấy thông tin liên quan",
         "không có thông tin liên quan",
         "không tìm thấy tài liệu liên quan",
+        "chưa thể giải đáp các câu hỏi nằm ngoài phạm vi",
+        "chỉ hỗ trợ tra cứu quy chế trong sổ tay",
     )
     answer_lower = answer.lower()
     if any(phrase in answer_lower for phrase in refusal_phrases):
@@ -884,6 +886,11 @@ def chat_with_sources(
     context_chunks = prepare_answer_context(question, results, chunks) if public_only else _prepare_chat_context(results, chunks)
     if not context_chunks:
         return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, public_only)
+    if public_only:
+        from .policy_sections import guide_context, policy_scopes
+        if not guide_context(question, chunks) and not policy_scopes(question):
+            if not context_is_relevant(analyze_query(question), context_chunks, known_terms=vectorizer.vocabulary.keys()):
+                return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, public_only)
 
     if DEBUG_RAG:
         print("\n========== DEBUG CONTEXT CHUNKS ==========")

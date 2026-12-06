@@ -72,7 +72,8 @@ def guide_answer(context: list[dict]) -> dict | None:
         return None
     text = chunk["text"]
     source = {key: chunk.get(key) for key in ("part", "part_title", "article_title", "page_start", "page_end", "clauses")}
-    source["evidence"] = [text]
+    claims = [line.strip() for line in text.splitlines() if line.strip()]
+    source.update(claims=claims or [text], evidence=[text])
     return {
         "answer": ("**Điều kiện** · Mục này của sổ tay hướng dẫn sinh viên thuộc đối tượng được vay vốn xin giấy xác nhận. "
                    "Mục này chưa liệt kê các nhóm đủ điều kiện vay.\n\n"
@@ -182,11 +183,13 @@ def _answer_scopes(scopes: tuple[Scope, ...], prepared: list[dict], question: st
         start, end = chunk.get("page_start"), chunk.get("page_end")
         article = f", Điều {scope.article}" if scope.article is not None else ""
         pages = f"{start}–{end}" if end and end != start else str(start)
-        excerpt = re.sub(r"\s+(?=[a-zđ][.)]\s+[A-ZÀ-ỸĐ])", "\n\n", excerpt)
+        raw_excerpt = scope_excerpt(chunk, scope)
+        excerpt = re.sub(r"\s+(?=[a-zđ][.)]\s+[A-ZÀ-ỸĐ])", "\n\n", raw_excerpt)
         passages.append(f"{excerpt}\n\n*(Phần {scope.part}{article}, khoản {', '.join(map(str, clauses))}, trang {pages})*")
         source = {key: chunk.get(key) for key in ("part", "chapter", "article", "part_title", "chapter_title",
                                                  "article_title", "page_start", "page_end")}
-        source.update(clauses=clauses, evidence=[scope_excerpt(chunk, scope)])
+        claims = [line.strip() for line in excerpt.splitlines() if line.strip()]
+        source.update(clauses=clauses, claims=claims or [raw_excerpt], evidence=[raw_excerpt])
         sources.append(source)
     if any(not scope.clauses.issubset(covered[scope]) for scope in scopes):
         return None
