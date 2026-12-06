@@ -125,7 +125,7 @@ def policy_scopes(question: str) -> tuple[Scope, ...]:
         scopes.append(Scope("2.1", 7, frozenset({5})))
     if "xet" in text and "tot nghiep" in text and re.search(r"\b(?:may lan|bao nhieu lan|xet bo sung|dot xet)\b", text):
         scopes.append(Scope("2.1", 15, frozenset({4})))
-    if re.search(r"\b(?:ha|giam|tut) (?:xep )?(?:loai|hang) tot nghiep\b", text):
+    if re.search(r"\b(?:ha|giam|tut) (?:xep )?(?:loai|hang|bac|bang) tot nghiep\b", text):
         scopes.append(Scope("2.1", 15, frozenset({3})))
     if re.search(r"\b(?:nhan|giao|bao ve) (?:hoc phan )?do an\b", text):
         clause = 2 if "bao ve" in text else 1

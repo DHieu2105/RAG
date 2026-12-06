@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+import re
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -73,12 +74,12 @@ class CourseAttempt(PortalData):
     grade_point: GradePoint | None = None
     attempt_type: Literal["first", "retake", "improvement"] | None = None
     components: GradeComponents | None = None
-    attempt_type: Literal["first", "retake", "improvement"] | None = None
 
 
 class Grade(CourseAttempt):
     score: Points
     passed: bool
+    included_in_gpa: bool | None = None
 
 
 class SemesterCourse(CourseAttempt):
@@ -317,6 +318,7 @@ class LiveResult:
     exam_entries: CalendarRows = field(default_factory=list)
     term_grades: list[Grade] = field(default_factory=list)
     payload: PortalData | None = None
+    calendar_entries: CalendarRows = field(default_factory=list)
 
 
 def _table(tool: LiveTool, title: str, columns: list[str], rows: list) -> DataTable:
@@ -608,8 +610,6 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
         elif plan.grade_summary_only:
             if not plan.handbook:
                 result.summary = gpa_label + "."
-                gpa_value = f"{data.gpa:.2f}/4" if data.gpa is not None else "Chưa công bố"
-                result.table = _table(tool, "Bảng điểm", ["GPA tích lũy"], [[gpa_value]])
         else:
             result.table = _table(
                 tool, "Bảng điểm", ["Mã", "Học phần", "Tín chỉ", "Điểm / 10", "Kết quả"],
@@ -634,6 +634,8 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
         result.analysis_fields = {"entries": len(entries)}
         if tool == LiveTool.EXAMS:
             result.exam_entries = entries
+        else:
+            result.calendar_entries = entries
     elif isinstance(data, Tuition):
         formatted = f"{data.balance_vnd:,}".replace(",", ".")
         result.summary = f"Học phí còn phải nộp **{formatted} ₫**."
@@ -755,7 +757,7 @@ def read_live(api: StudentAPI, tool: LiveTool, plan: Plan) -> LiveResult:
 
 
 def reproject_live(previous: LiveResult, plan: Plan) -> LiveResult:
-    result = LiveResult(previous.source, record=previous.record)
-    if result.record is not None and not plan.analysis:
-        _project(result.source.tool, result.record, plan, result)
+    result = LiveResult(previous.source, payload=previous.payload)
+    if result.payload is not None and not plan.analysis:
+        _project(result.source.tool, result.payload, plan, result)
     return result

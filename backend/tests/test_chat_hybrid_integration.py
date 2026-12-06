@@ -118,7 +118,7 @@ def test_chat_endpoint_legacy_mode_does_not_build_bm25() -> None:
             return_value="Câu trả lời.",
         ) as mocked_rag_chat,
     ):
-        chat_endpoint(ChatRequest(question="Câu hỏi?"))
+        chat_endpoint(ChatRequest(question="Quy định đăng ký học phần?"))
 
     _clear_retrieval_caches()
 

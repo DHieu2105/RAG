@@ -183,6 +183,24 @@ def test_handbook_uses_existing_index_and_citations(portal):
     assert not answer["live_sources"]
 
 
+@pytest.mark.parametrize("agentic", ["0", "1"])
+def test_widget_explains_graduation_rank_reduction_after_retakes(portal, monkeypatch, agentic):
+    monkeypatch.setenv("UNIGUIDE_AGENT_MODEL_ENABLED", agentic)
+    monkeypatch.setenv("UNIGUIDE_AGENTIC_ENABLED", agentic)
+    monkeypatch.setenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0")
+    question = "T đã trả hết nợ môn rồi thì tại sao vẫn có thể bị hạ bằng tốt nghiệp?"
+
+    response = ask(portal, auth(portal), question, suffix="/stream")
+
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.iter_lines()]
+    assert events[-1]["type"] == "result"
+    result = events[-1]["data"]
+    assert result["query_type"] == "knowledge" and not result["live_sources"]
+    assert "5%" in result["answer"]
+    assert any(source["article"] == 15 and 3 in source["clauses"] for source in result["sources"])
+
+
 def test_live_gpa_and_two_student_sessions(portal):
     first = ask(portal, auth(portal), "GPA hiện tại của tôi bao nhiêu?").json()
     second = ask(portal, auth(portal, "SV-DEMO-02"), "GPA hiện tại của tôi bao nhiêu?").json()

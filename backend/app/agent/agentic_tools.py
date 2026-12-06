@@ -148,10 +148,10 @@ class ToolExecutor:
             with ThreadPoolExecutor(max_workers=min(4, len(reads))) as pool:
                 for call, result in pool.map(self._resource, reads):
                     self.live[call.name] = result
-                    if result.record is not None and not self.api.verified_fixture((PORTAL_TOOLS[call.name],)):
+                    if result.payload is not None and not self.api.verified_fixture((PORTAL_TOOLS[call.name],)):
                         self.provenance_lost = True
                     elif result.source.status == "ok":
-                        self._record(call.name, result.record)
+                        self._record(call.name, result.payload)
                     else:
                         self.notice(call.name, result.source.status)
         if not self.provenance_lost:
@@ -208,7 +208,7 @@ class ToolExecutor:
                 self.add(name, {"course": self.alias(row.code, row.course), "date": row.date.isoformat(), "start": row.start.strftime("%H:%M")})
 
     def _get(self, name: str):
-        return self.live[name].record if name in self.live and self.live[name].source.status == "ok" else None
+        return self.live[name].payload if name in self.live and self.live[name].source.status == "ok" else None
 
     def _calculate(self, call: ToolCall) -> None:
         if call.name == "handbook":

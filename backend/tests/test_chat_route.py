@@ -126,7 +126,7 @@ def test_chat_endpoint_hides_internal_errors() -> None:
         side_effect=FileNotFoundError,
     ):
         try:
-            chat_endpoint(ChatRequest(question="Câu hỏi?"))
+            chat_endpoint(ChatRequest(question="Quy định đăng ký học phần?"))
         except HTTPException as error:
             assert error.status_code == 500
             assert error.detail == "Không thể xử lý câu hỏi."

@@ -4,7 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Iterator
 import re
 
+from app.agent.agentic import AgentFailure, portal_turn
+from app.agent.agentic_input import enabled as agentic_enabled, request_package
 from app.agent.conversation import (
+    OUT_OF_SCOPE_ANSWER,
     conversational_llm_reply,
     get_conversation_history,
     needs_conversational_llm,
@@ -14,13 +17,14 @@ from app.agent.conversation import (
 from app.agent.handbook import answer_handbook, search_student_handbook
 from app.agent.academic_analysis import SCENARIO_POLICY_QUERY, analyze
 from app.agent.data_lookup import execute_lookup
-from app.agent.live_data import LiveResult, read_live
+from app.agent.live_data import LiveResult, read_live, reproject_live
 from app.agent.page_context import answer_visible, visible_grade_cells
 from app.agent.routing import Plan, fold, plan_question, requests_another_student
 from app.agent.student_api import StudentAPI
-from app.agent.understanding import rewrite
+from app.agent.understanding import analysis_request, interpret, rewrite
 from app.deadline import phase_deadline
 from app.rag.from_scratch.llm import configured_model
+from app.rag.from_scratch.pipeline import NO_RELEVANT_DOCUMENT_ANSWER
 from app.rag.from_scratch.policy_sections import policy_scope
 from app.rag.from_scratch.query_understanding import is_personal_record_lookup
 from app.schemas.agent import AgentRequest, AgentResponse, ConversationContext, HandbookTopic, LiveTool, PageSource
@@ -188,7 +192,7 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
         return
     yield {"type": "status", "stage": "routing"}
     page = request.page_context
-    plan = plan_question(request.question, previous, page)
+    plan = plan_question(request.question, previous, page, permit_model=permit_online)
     if plan.conversational:
         answer, gen_mode = conversational_llm_reply(raw_question, history, portal=True)
         yield _finish(AgentResponse(
@@ -201,9 +205,9 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
             ),
         ))
         return
-    if plan.lookup_error:
+    if clarification := plan.lookup_error or plan.clarification:
         yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
-                                    answer=plan.lookup_error, context=ConversationContext()))
+                                    answer=clarification, context=ConversationContext()))
         return
     if not plan.tools and not plan.page and not policy_scope(request.question) and is_personal_record_lookup(request.question):
         yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
@@ -211,14 +215,14 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
                                     context=ConversationContext()))
         return
     yield {"type": "status", "stage": "retrieving", "groups": list(plan.tools), "handbook": plan.handbook,
-           "page": plan.page, "mode": plan.mode, "fallback_reason": plan.fallback_reason, "focus": plan.focus}
+           "page": plan.page, "mode": plan.mode, "fallback_reason": plan.fallback_reason}
     live = []
     if plan.tools:
         def get(tool: LiveTool) -> LiveResult:
             return reproject_live(cached[tool], plan) if cached and tool in cached else read_live(api, tool, plan)
 
         with ThreadPoolExecutor(max_workers=len(plan.tools)) as pool:
-            live = list(pool.map(lambda tool: read_live(api, tool, plan), plan.tools))
+            live = list(pool.map(get, plan.tools))
     if plan.lookups:
         yield {"type": "status", "stage": "analyzing"}
         outcomes = [execute_lookup(query, live, plan.term) for query in plan.lookups]
@@ -263,6 +267,8 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
     )
     if handbook_error:
         handbook = ChatResponse(answer="Không thể tra cứu sổ tay lúc này. Chưa có căn cứ quy định để kết luận.")
+    elif handbook.answer == NO_RELEVANT_DOCUMENT_ANSWER:
+        handbook.answer = OUT_OF_SCOPE_ANSWER
     if plan.topic == HandbookTopic.GRADUATION and any(
         source.part == "2.1" and source.article == 15 and 3 in source.clauses for source in handbook.sources
     ):
@@ -338,7 +344,7 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
     if handbook.answer:
         sections.append(f"### Sổ tay sinh viên\n\n{handbook.answer}" if live else handbook.answer)
     if live:
-        advice = _recommend(plan.query, plan, live, handbook)
+        advice = _recommend(request.question, plan, live, handbook)
         if advice:
             sections.append(advice)
     processing = handbook.processing or ProcessingInfo()

@@ -101,7 +101,7 @@ def calendar_record_intents(question: str) -> tuple[str, ...]:
     temporal = temporal or bool(re.search(r"\btối\s+(?:nay|mai|mốt|ngày|hôm|thứ)\b", question, re.I))
     advice = bool(re.search(r"nen hoc|can hoc|de tot nghiep|ke hoach hoc|chuong trinh|dang ky hoc", text))
     if temporal and not advice:
-        if re.search(r"\bhoc\s+(?:gi|(?:nhung |cac )?mon (?:gi|nao))\b|\bco\s+(?:hoc|tiet|lop)(?:\s+\w+){0,3}\s+(?:khong|nao)\b", text):
+        if re.search(r"\bhoc\s+(?:gi|(?:nhung |cac )?mon (?:gi|nao))\b|\bco\s+(?:hoc|tiet|lop)(?:\s+\w+){0,3}\s+(?:khong|nao)\b|\blen giang duong (?:luc nao|may gio)\b", text):
             result.append("schedule")
         if re.search(r"\bthi\s+(?:gi|(?:nhung |cac )?mon (?:gi|nao))\b|\bco\s+thi\s+khong\b", text):
             result.append("exams")

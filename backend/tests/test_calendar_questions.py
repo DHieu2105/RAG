@@ -1,7 +1,6 @@
 """Calendar questions keep their date predicates through every routing path."""
 
 from datetime import datetime, timedelta, timezone
-import json
 
 import pytest
 
@@ -98,13 +97,15 @@ def test_relative_exam_question_uses_the_same_date_filter(calendar_data):
     assert all("2026-12-08" in row for row in response.tables[0].rows)
 
 
-def test_gemini_selected_calendar_cannot_drop_the_date(calendar_data, monkeypatch):
+def test_private_calendar_keeps_the_date_without_calling_gemini(calendar_data, monkeypatch):
     monkeypatch.setenv("UNIGUIDE_AGENT_MODEL_ENABLED", "1")
-    monkeypatch.setattr(routing, "_request_gemini", lambda *_: json.dumps({
-        "tools": [LiveTool.SCHEDULE.value], "handbook": False, "topic": None, "page": False,
-    }))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("The private calendar question must stay local")
+
+    monkeypatch.setattr(routing, "_request_gemini", unexpected)
     response = ask("Ngày kia tôi lên giảng đường lúc nào?", calendar_data)
-    assert response.mode == "gemini" and response.status == "ok"
+    assert response.mode == "offline" and response.status == "ok"
     assert len(response.tables[0].rows) == 2
     assert all("2026-12-08" in row for row in response.tables[0].rows)
 

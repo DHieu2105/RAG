@@ -2,7 +2,7 @@
 
 import os
 
-from app.agent.conversation import OUT_OF_SCOPE_ANSWER, strip_greeting_prefix
+from app.agent.conversation import strip_greeting_prefix
 from app.deadline import deadline_scope, phase_deadline
 from app.rag.from_scratch.grounding import context_is_relevant
 from app.rag.from_scratch.policy_sections import guide_context, policy_answer, policy_scopes
@@ -14,6 +14,7 @@ from app.rag.from_scratch.pipeline import (
     prepare_answer_context,
     retrieve_for_chat,
 )
+from app.rag.from_scratch.query_understanding import analyze_query
 from app.routes.chat import get_bm25_index, get_rag_index, get_retrieval_mode
 from app.schemas.chat import ChatResponse, ProcessingInfo
 
@@ -39,7 +40,7 @@ def search_student_handbook(question: str) -> list[dict]:
 def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None = None,
                     permit_online: bool = True) -> ChatResponse:
     if not chunks:
-        return ChatResponse(answer=OUT_OF_SCOPE_ANSWER,
+        return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER,
                             processing=ProcessingInfo(failure_stage="retrieval"))
     grounded_policy = policy_answer(question, chunks)
     if grounded_policy and not (permit_online and os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1"):
@@ -53,7 +54,7 @@ def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None
             if generated.sources:
                 return generated
             if generated.answer == NO_RELEVANT_DOCUMENT_ANSWER:
-                return ChatResponse(answer=OUT_OF_SCOPE_ANSWER,
+                return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER,
                                     processing=ProcessingInfo(failure_stage="retrieval"))
         except (RuntimeError, ValueError):
             pass
@@ -76,7 +77,7 @@ def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None
         excerpts.append(f"- {excerpt} *({article}{page})*")
         selected += sources
     if not selected:
-        return ChatResponse(answer=OUT_OF_SCOPE_ANSWER,
+        return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER,
                             processing=ProcessingInfo(failure_stage="retrieval"))
     return ChatResponse(
         answer="**Trích đoạn sổ tay**\n\n" + "\n\n".join(excerpts),

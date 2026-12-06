@@ -9,10 +9,11 @@ import re
 from app.agent.gemini_plan import PlanningError, select_sources as _request_gemini
 from app.agent.analysis_requests import AnalysisRequest, parse_analysis
 from app.agent.data_queries import DataQuery, LookupRequest, _dates, parse_lookup
-from app.agent.understanding import fold, rewrite
-from app.rag.from_scratch.policy_sections import policy_scope
+from app.agent.page_context import single_visible_course
+from app.agent.understanding import fold, interpret, public_question, training_years
+from app.rag.from_scratch.policy_sections import Scope, policy_scope
 from app.rag.from_scratch.query_understanding import has_personal_reference
-from app.schemas.agent import ConversationContext, HandbookTopic, LiveTool, PageContext
+from app.schemas.agent import ConversationContext, ConversationIntent, HandbookTopic, LiveTool, PageContext, TermReference
 
 
 ACADEMIC_TZ = timezone(timedelta(hours=7), "ICT")
@@ -28,7 +29,7 @@ TOPICS = {
 }
 TOOL_PATTERNS = {
     LiveTool.PROFILE: r"ho so|thong tin ca nhan",
-    LiveTool.GRADES: r"\bgpa\b|bang diem|diem trung binh|ket qua hoc tap|mon.{0,20}(?:chua qua|chua dat|khong dat|bi rot|can cai thien)|cai thien.{0,20}mon|no (?:mon|hoc phan)|(?:chua qua|chua dat|khong dat|bi rot).{0,20}mon",
+    LiveTool.GRADES: r"\bgpa\b|bang diem|diem trung binh|ket qua hoc tap|tinh hinh hoc tap|mon.{0,20}(?:chua qua|chua dat|khong dat|bi rot|can cai thien)|cai thien.{0,20}mon|no (?:mon|hoc phan)|(?:chua qua|chua dat|khong dat|bi rot).{0,20}mon",
     LiveTool.SCHEDULE: r"lich hoc|thoi khoa bieu|co (?:lop|tiet|lich|hoc) (?:khong|nao)|hoc mon gi",
     LiveTool.EXAMS: r"lich thi|ngay thi|phong thi|on tap|thi mon gi",
     LiveTool.TUITION: r"hoc phi",
@@ -50,7 +51,8 @@ def requests_another_student(question: str) -> bool:
             r"\bcua\s+(?:ban|anh|chi|sinh vien)\s+(?!(?:toi|minh|em)\b)[a-z0-9]",
             normalized,
         )
-        or re.search(r"\bcủa\s+(?:sinh viên\s+)?[A-ZÀ-Ỹ][\w-]+\s+[A-ZÀ-Ỹ][\w-]+", question)
+        or any(not re.search(r"\b(?:ma mon|ma hoc phan|mon|hoc phan) tien quyet\s*$",
+                             fold(question[:match.start()])) for match in named_subjects)
         or (re.search(r"email|dien thoai|dia chi|ngay sinh|ho so|cccd|ngan hang|bang diem|\bgpa\b", normalized)
             and re.search(r"tat ca (?:cac )?sinh vien|cac sinh vien|toan bo sinh vien|toan truong", normalized))
     )
@@ -79,6 +81,12 @@ class Plan:
     lookups: tuple[DataQuery, ...] = ()
     lookup_error: str | None = None
     conversational: bool = False
+    intent: ConversationIntent | None = None
+    term_reference: TermReference | None = None
+    course_code: str | None = None
+    clarification: str = ""
+    academic_year: str | None = None
+    semester_in_year: int | None = None
 
     @property
     def query_type(self):
@@ -100,8 +108,16 @@ class Plan:
             tools=list(self.tools),
             handbook_topic=self.topic if self.handbook else None,
             schedule_date=self.day if LiveTool.SCHEDULE in self.tools else None,
+            week_start=self.week_start,
             comparison=self.analysis.comparison if self.analysis else None,
             lookup=self.lookups[0].context() if len(self.lookups) == 1 else None,
+            sources=sources,
+            intent=self.intent,
+            term=self.term,
+            term_reference=self.term_reference,
+            course_code=self.course_code,
+            academic_year=self.academic_year,
+            semester_in_year=self.semester_in_year,
         )
 
 
@@ -140,6 +156,30 @@ def _model_plan(question: str, previous: ConversationContext, page: PageContext 
         raise
     except (RuntimeError, ValueError, TypeError, KeyError):
         return None
+
+
+INTENT_TOOLS = {
+    "term_courses": (LiveTool.GRADES,),
+    "term_grades": (LiveTool.GRADES,),
+    "course_review": (LiveTool.GRADES,),
+    "grade_analysis": (LiveTool.GRADES,),
+    "grade_weakness": (LiveTool.GRADES,),
+    "course_history": (LiveTool.GRADES,),
+    "failure_scenario": (LiveTool.GRADES, LiveTool.CURRICULUM),
+    "improvement_options": (LiveTool.GRADES,),
+    "grade_summary": (LiveTool.GRADES,),
+    "gpa_impact": (LiveTool.GRADES,),
+    "gpa_projection": (LiveTool.GRADES,),
+    "improvement": (LiveTool.GRADES,),
+    "exam_advice": (LiveTool.EXAMS, LiveTool.GRADES),
+    "scholarship": (LiveTool.GRADES, LiveTool.TRAINING),
+    "graduation": (LiveTool.GRADUATION, LiveTool.GRADES),
+    "diploma": (LiveTool.GRADUATION,),
+    "study_plan": (LiveTool.CURRICULUM, LiveTool.GRADES),
+    "training": (LiveTool.TRAINING,),
+    "schedule": (LiveTool.SCHEDULE,),
+    "exams": (LiveTool.EXAMS,),
+}
 
 
 def _academic_request(text: str, personal: bool) -> tuple[str | None, tuple[int, ...]]:
@@ -193,15 +233,24 @@ def _lookup_plan(lookup: LookupRequest, question: str, previous: ConversationCon
     uses_page = bool(page and page.page == "grades" and any(q.term in ("current", "previous") for q in lookup.queries))
     calendar = next((q for q in lookup.queries if q.tool in (LiveTool.SCHEDULE, LiveTool.EXAMS)), None)
     calendar_day = calendar.date_from if calendar and calendar.date_from == calendar.date_to else None
-    return Plan(tuple(selected), False, None, page=uses_page, term=page.term if uses_page else None,
-                day=calendar_day, period=calendar.daypart if calendar else None,
+    calendar_week = (calendar.date_from if calendar and calendar.date_from and calendar.date_to
+                     and calendar.date_to - calendar.date_from == timedelta(days=6) else None)
+    grade_query = next((q for q in lookup.queries if q.tool == LiveTool.GRADES and q.view == "semesters"), None)
+    grade_term = grade_query.term if grade_query and isinstance(grade_query.term, int) else None
+    academic_year = grade_query.academic_year if grade_query else None
+    semester_in_year = grade_term if academic_year and grade_term in (1, 2) else None
+    return Plan(tuple(selected), False, None, page=uses_page,
+                term=page.term if uses_page else None if semester_in_year else grade_term,
+                academic_year=academic_year, semester_in_year=semester_in_year,
+                day=calendar_day, period=calendar.daypart if calendar else None, week_start=calendar_week,
                 failed_only=any(q.tool == LiveTool.GRADES and ("passed", "eq", "false") in q.filters for q in lookup.queries),
                 historical_failures=any(q.tool == LiveTool.GRADES and q.history for q in lookup.queries),
                 lookups=lookup.queries if not error else (), lookup_error=error, mode=mode, fallback_reason=reason)
 
 
-def plan_question(question: str, previous: ConversationContext, page: PageContext | None = None) -> Plan:
-    question = rewrite(question)
+def plan_question(question: str, previous: ConversationContext, page: PageContext | None = None, *, permit_model: bool = True) -> Plan:
+    meaning = interpret(question, previous)
+    question = meaning.text
     normalized = fold(question)
     analysis = parse_analysis(question, previous.comparison)
     if analysis:
@@ -226,9 +275,24 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
     topic = next((topic for topic, pattern in TOPICS.items() if re.search(pattern, normalized)), None)
     # Folding accents turns "tối thiểu/tối đa" into "toi" as well.
     personal = has_personal_reference(question)
+    policy_section = policy_scope(question)
+    if policy_section == Scope("2.1", 15, frozenset({3})) and (
+        not personal or re.search(r"\b(?:vi sao|tai sao)\b", normalized)
+    ):
+        return Plan((), True, HandbookTopic.GRADUATION, intent="policy")
     academic_view, academic_years = _academic_request(normalized, personal)
     lookup = parse_lookup(question, previous.lookup)
-    if lookup and lookup.queries and all(q.tool in (LiveTool.GRADES, LiveTool.TRAINING, LiveTool.TUITION) for q in lookup.queries) and policy_scope(question) and not personal and not re.search(r"lich su|tung nhan|da nhan|tung bi|da bi|cac lan|moi lan|da duoc cap", normalized):
+    scalar_gpa = re.search(
+        r"\b(?:gpa|diem trung binh)(?: tich luy)?(?: hien tai)? (?:cua (?:toi|minh|em) )?(?:la )?bao nhieu\b",
+        normalized,
+    )
+    if scalar_gpa and lookup and len(lookup.queries) == 1:
+        query = lookup.queries[0]
+        if query.tool == LiveTool.GRADES and query.fields == ("gpa",) and query.view == "records" and not query.term:
+            lookup = None
+    if meaning.intent in {"exam_advice", "study_plan", "scholarship"}:
+        lookup = None
+    if lookup and lookup.queries and all(q.tool in (LiveTool.GRADES, LiveTool.TRAINING, LiveTool.TUITION) for q in lookup.queries) and policy_section and not personal and not re.search(r"lich su|tung nhan|da nhan|tung bi|da bi|cac lan|moi lan|da duoc cap", normalized):
         lookup = None
     page_only = bool(page and re.search(r"dang hien thi|tren man hinh|bang nay|mon dang hien thi|nhan xet.*dang xem", normalized))
     # Existing academic/page operations retain their verified calculations.
@@ -241,7 +305,6 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
     ))
     if lookup and (not academic_view or lookup_specific) and not page_only:
         return _lookup_plan(lookup, question, previous, page)
-    policy_section = policy_scope(question)
     comparative = bool(re.search(
         r"du dieu kien|dap ung|con thieu|kha nang|thuoc (?:dien|doi tuong)|nen (?:cai thien|hoc cai thien|uu tien|on)|xet.*(?:dua tren|voi)|duoc (?:khong|chua)|co (?:duoc|the).{0,60}(?:khong|chua)",
         normalized,
@@ -255,9 +318,9 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
                            and re.search(r"\bmon nay\b.*\b(?:qua|dat)\b", normalized))
     visible_course = single_visible_course(page) if referenced_pass else None
     if referenced_pass and not visible_course:
-        return Plan((), False, None, query=question, clarification="Bạn muốn kiểm tra môn nào? Cho mình tên hoặc mã học phần nhé.")
+        return Plan((), False, None, clarification="Bạn muốn kiểm tra môn nào? Cho mình tên hoặc mã học phần nhé.")
     if meaning.clarification:
-        return Plan((), False, None, query=question, clarification=meaning.clarification)
+        return Plan((), False, None, clarification=meaning.clarification)
     tools = [tool for tool, pattern in TOOL_PATTERNS.items() if re.search(pattern, normalized)]
     if not tools and re.search(r"chua qua|bi rot|da (?:tung )?truot|da hoc lai", normalized):
         tools = [LiveTool.GRADES]
@@ -268,7 +331,9 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
         tools = []
     if LiveTool.GRADUATION in tools and not (personal or comparative):
         tools.remove(LiveTool.GRADUATION)
-    if not generic_policy and topic == HandbookTopic.SCHOLARSHIP and (personal or comparative) and not (policy and not comparative):
+    if not generic_policy and topic == HandbookTopic.SCHOLARSHIP and (
+        meaning.intent == "scholarship" or ((personal or comparative) and (not policy or comparative))
+    ):
         tools.extend((LiveTool.GRADES, LiveTool.TRAINING))
     if not generic_policy and topic == HandbookTopic.GRADUATION and LiveTool.GRADUATION in tools and (personal or comparative):
         tools.append(LiveTool.GRADES)
@@ -302,13 +367,13 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
         )
     )
     compare = term_question and bool(re.search(r"so sanh|hoc ky truoc|ky truoc", normalized))
-    exam_advice = LiveTool.EXAMS in tools and "on tap" in normalized and not policy
+    exam_advice = meaning.intent == "exam_advice" or (LiveTool.EXAMS in tools and "on tap" in normalized and not policy)
     visible_only = screen and not term_question and not re.search(r"moi nhat|tu api|kiem tra lai", normalized)
     if term_question:
         tools = list(dict.fromkeys([LiveTool.GRADES, *tools]))
     elif visible_only and not (generic_policy or personal_policy):
         tools = []
-    handbook = generic_policy or personal_policy or policy_followup or (
+    handbook = generic_policy or personal_policy or policy_followup or meaning.intent == "scholarship" or (
         (not tools and not visible_only) or bool(topic and (comparative or policy or (follow_up and previous.handbook_topic))))
     mode = "offline"
     reason = None
@@ -350,6 +415,8 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
         tools, handbook = [], False
     if exam_advice:
         tools, handbook = [LiveTool.EXAMS, LiveTool.GRADES], False
+    elif meaning.intent == "study_plan" and not generic_policy:
+        tools, handbook = list(INTENT_TOOLS["study_plan"]), False
     if academic_view:
         selected_tools = {
             "position": [LiveTool.PROFILE],
@@ -389,7 +456,11 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
 
     day = None
     week_start = None
-    if calendar_tools:
+    exam_date = r"hom nay|ngay mai|mai|tuan nay|tuan sau|ngay kia"
+    calendar_date_requested = not exam_advice or re.search(
+        rf"\b(?:lich thi|thi)(?: vao)? (?:{exam_date})\b|\b(?:{exam_date}) (?:co )?thi\b", normalized,
+    )
+    if calendar_tools and calendar_date_requested:
         first, last, date_error = _dates(fold(re.sub(r"\btôi\b", "   ", question, flags=re.I)))
         if date_error:
             return Plan((), False, None, lookup_error=date_error, mode=mode, fallback_reason=reason)
@@ -406,12 +477,8 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
     period = next((label for label in ("sang", "chieu", "toi")
                    if re.search(rf"\b(?:buoi|tiet) {label}\b|\b{label} (?:thi sao|nay)\b", normalized)), None)
     detailed_grades = re.search(r"\b(?:xem|liet ke|hien thi)\b.{0,24}\b(?:bang diem|chi tiet|hoc phan)\b", normalized)
-    scalar_gpa = re.search(
-        r"\b(?:gpa|diem trung binh)(?: tich luy)?(?: hien tai)? (?:cua (?:toi|minh|em) )?(?:la )?bao nhieu\b",
-        normalized,
-    )
     grade_summary_only = not detailed_grades and bool(
-        scalar_gpa or intent in {"grade_summary", "gpa_impact", "gpa_projection", "improvement", "exam_advice"}
+        scalar_gpa or meaning.intent == "grade_summary"
         or (handbook and topic in (HandbookTopic.SCHOLARSHIP, HandbookTopic.GRADUATION))
     )
     term_match = re.search(r"\b(?:hoc )?ky\s*(?:so\s*)?([1-9]\d?)\b", normalized)
@@ -426,4 +493,5 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
         follow_up, screen or term_question, explicit_term or (page.term if page and term_question else None), compare, mode, week_start, reason,
         academic_view, academic_years, grade_summary_only,
         bool(re.search(r"da (?:tung )?(?:truot|rot)|tung (?:truot|rot)|lich su", normalized)),
+        intent=meaning.intent, term_reference=meaning.term_reference, course_code=meaning.course_code or visible_course,
     )

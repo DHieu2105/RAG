@@ -200,8 +200,8 @@ class Evidence:
 
 def fixture_evidence(plan: Plan, academic: AcademicAnswer, live: list[LiveResult]) -> Evidence:
     evidence = Evidence()
-    grades = next((item.record for item in live if isinstance(item.record, Grades) and item.source.status == "ok"), None)
-    curriculum = next((item.record for item in live if isinstance(item.record, Curriculum) and item.source.status == "ok"), None)
+    grades = next((item.payload for item in live if isinstance(item.payload, Grades) and item.source.status == "ok"), None)
+    curriculum = next((item.payload for item in live if isinstance(item.payload, Curriculum) and item.source.status == "ok"), None)
     metrics = {key: value for key, value in academic.metrics if key in METRICS and value is not None}
     if metrics:
         evidence.add("verified_calculation", **metrics)

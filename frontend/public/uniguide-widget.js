@@ -54,6 +54,54 @@ function safeContext(value) {
     schedule_date: typeof value.schedule_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.schedule_date)
       ? value.schedule_date : null,
   };
+  if (typeof value.week_start === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.week_start)) {
+    context.week_start = value.week_start;
+  }
+  if (CONTEXT_INTENTS.has(value.intent)) context.intent = value.intent;
+  if (boundedInteger(value.term, 40)) context.term = value.term;
+  if (TERM_REFERENCES.has(value.term_reference)) context.term_reference = value.term_reference;
+  if (Array.isArray(value.academic_years)) {
+    context.academic_years = value.academic_years.filter(year => boundedInteger(year, 20)).slice(0, 5);
+  }
+  if (typeof value.academic_year === "string" && /^\d{4}-\d{4}$/.test(value.academic_year)) {
+    context.academic_year = value.academic_year;
+  }
+  if (value.semester_in_year === 1 || value.semester_in_year === 2) {
+    context.semester_in_year = value.semester_in_year;
+  }
+  if (["current", "previous"].includes(value.academic_year_reference)) {
+    context.academic_year_reference = value.academic_year_reference;
+  }
+  if (value.analysis && typeof value.analysis === "object") {
+    const {subject, operation, measure, attempt_filter, order, improvement_limit, limit_requested, priority} = value.analysis;
+    if (["gpa", "course_groups", "score_change"].includes(subject) &&
+        ["lookup", "compare", "rank", "plan"].includes(operation)) {
+      context.analysis = {subject, operation};
+      if (["semester", "year", "cumulative", "area", "curriculum_kind", "score_gain"].includes(measure)) context.analysis.measure = measure;
+      if (["prior_failure", "any_repeat"].includes(attempt_filter)) context.analysis.attempt_filter = attempt_filter;
+      if (["highest", "lowest"].includes(order)) context.analysis.order = order;
+      if (improvement_limit === 0 || boundedInteger(improvement_limit, 10)) context.analysis.improvement_limit = improvement_limit;
+      if (limit_requested === true) context.analysis.limit_requested = true;
+      if (priority === "graduation_progress") context.analysis.priority = priority;
+    }
+  }
+  if (typeof value.course_code === "string" && /^[A-Z]{2,8}-?\d{2,6}[A-Z]?$/.test(value.course_code)) {
+    context.course_code = value.course_code;
+  }
+  if (Array.isArray(value.sources)) {
+    context.sources = value.sources.filter(source => CONTEXT_SOURCES.has(source)).slice(0, 4);
+  }
+  if (value.assumptions && typeof value.assumptions === "object") {
+    const { new_credits, grade_letter, target_class, target_gpa, failure_count, goal } = value.assumptions;
+    const assumptions = {};
+    if (boundedInteger(new_credits, 180)) assumptions.new_credits = new_credits;
+    if (GRADE_LETTERS.has(grade_letter)) assumptions.grade_letter = grade_letter;
+    if (target_class === "good" || target_class === "excellent") assumptions.target_class = target_class;
+    if (Number.isFinite(target_gpa) && target_gpa >= 0 && target_gpa <= 4) assumptions.target_gpa = target_gpa;
+    if (boundedInteger(failure_count, 20)) assumptions.failure_count = failure_count;
+    if (goal === "on_time" || goal === "gpa") assumptions.goal = goal;
+    if (Object.keys(assumptions).length) context.assumptions = assumptions;
+  }
   const comparison = value.comparison;
   if (comparison && ["terms", "years"].includes(comparison.kind) &&
       Array.isArray(comparison.periods) && comparison.periods.length <= 8 &&
@@ -145,11 +193,13 @@ function sourceDetails(data) {
   if (data.live_sources?.length) {
     const portal = element("details");
     portal.append(element("summary", "Nguồn dữ liệu cổng sinh viên"));
+    const sources = element("ul");
     for (const source of data.live_sources) {
       const stamp = new Date(source.retrieved_at);
       const time = source.retrieved_at && Number.isFinite(stamp.getTime()) ? " · " + SOURCE_DATE.format(stamp) : "";
-      portal.append(element("p", source.label + (source.status === "ok" ? "" : " · Chưa có kết quả") + time));
+      sources.append(element("li", source.label + (source.status === "ok" ? "" : " · Chưa có kết quả") + time));
     }
+    portal.append(sources);
     details.append(portal);
   }
   return details;

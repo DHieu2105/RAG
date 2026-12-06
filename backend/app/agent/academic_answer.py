@@ -48,8 +48,8 @@ class AcademicAnswer:
 
 
 def _record(live: list[LiveResult], tool: LiveTool, model: type[DATA]) -> DATA | None:
-    return next((item.record for item in live if item.source.tool == tool
-                 and item.source.status == "ok" and isinstance(item.record, model)), None)
+    return next((item.payload for item in live if item.source.tool == tool
+                 and item.source.status == "ok" and isinstance(item.payload, model)), None)
 
 
 def _number(value: Decimal | float | int, places: int = 2) -> str:
