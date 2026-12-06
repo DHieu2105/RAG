@@ -30,12 +30,10 @@ def evaluate_answer_response(
     answerable: bool,
     response: dict,
 ) -> AnswerQualityResult:
-    """Score a response using guarantees enforced by the production validator.
+    """Expose structural grounding checks, not independent semantic scoring.
 
-    A response is marked verified only after exact evidence, clause, scope,
-    numeric/negation, and extracted-unit coverage checks have passed. This
-    evaluator exposes those guarantees as regression metrics without keeping a
-    second set of handbook answers in code.
+    Original excerpts can provide faithful evidence without establishing that
+    the whole question was answered. Completeness still needs human labels.
     """
     answer = str(response.get("answer") or "")
     sources = response.get("sources")
@@ -43,7 +41,8 @@ def evaluate_answer_response(
     state = classify_answer_state(answer)
     verified = state == AnswerState.VERIFIED
 
-    citation_correct = verified and bool(sources) and all(
+    grounded = state in {AnswerState.VERIFIED, AnswerState.EXTRACTIVE}
+    citation_correct = grounded and bool(sources) and all(
         source.get("claims") and source.get("evidence") for source in sources
     )
     source_terms = set(

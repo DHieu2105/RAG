@@ -31,7 +31,7 @@ from .query_processing import (
     generate_answer_requirements,
     generate_search_queries,
 )
-from .query_understanding import QueryAnalysis, analyze_query, lexical_terms
+from .query_understanding import QueryAnalysis, analyze_query, is_personal_record_lookup, lexical_terms
 from .reranker import rerank_results
 from .retriever import reciprocal_rank_fusion, top_k_search
 from .tokenizer import tokenize
@@ -55,6 +55,7 @@ INCOMPLETE_GENERATION_ANSWER = (
 INVALID_CITATION_ANSWER = (
     "Đã tạo câu trả lời nhưng trích dẫn chưa hợp lệ nên chưa thể xác minh."
 )
+EXTRACTIVE_ANSWER_PREFIX = "**Trích đoạn liên quan trong sổ tay**"
 
 
 class AnswerState(str, Enum):
@@ -63,14 +64,19 @@ class AnswerState(str, Enum):
     INCOMPLETE_GENERATION = "incomplete_generation"
     INVALID_CITATION = "invalid_citation"
     VERIFIED = "verified"
+    EXTRACTIVE = "extractive"
 
 
 def classify_answer_state(answer: str) -> AnswerState:
     """Map the unchanged API answer field to an explicit internal state."""
+    if answer.startswith(EXTRACTIVE_ANSWER_PREFIX):
+        return AnswerState.EXTRACTIVE
     refusal_phrases = (
         "không tìm thấy thông tin liên quan",
         "không có thông tin liên quan",
         "không tìm thấy tài liệu liên quan",
+        "chưa thể giải đáp các câu hỏi nằm ngoài phạm vi",
+        "chỉ hỗ trợ tra cứu quy chế trong sổ tay",
     )
     answer_lower = answer.lower()
     if any(phrase in answer_lower for phrase in refusal_phrases):
@@ -296,6 +302,7 @@ def chat(
         document_vectors,
         bm25_index=bm25_index,
         retrieval_mode=retrieval_mode,
+        validate_relevance=True,
     )
     if DEBUG_RAG:
         print("\n========== DEBUG RETRIEVAL ==========")
@@ -322,8 +329,12 @@ def retrieve_for_chat(
     bm25_index: BM25Index | None = None,
     retrieval_mode: str = HYBRID_RETRIEVAL_MODE,
     top_k: int = DEFAULT_TOP_K,
+    *,
+    validate_relevance: bool = False,
 ) -> list[dict]:
     """Retrieve chat context using the chosen retrieval mode."""
+    if is_personal_record_lookup(question):
+        return []
     if retrieval_mode == LEGACY_RETRIEVAL_MODE:
         results = ask_with_query_processing(
             question,
@@ -367,14 +378,23 @@ def retrieve_for_chat(
 
     # Hybrid remains the search path. For a recognized policy section, include
     # its indexed clauses even when an abbreviated question misses the top K.
-    from .policy_sections import policy_scope
+    from .policy_sections import policy_scopes
 
-    scope = policy_scope(question)
-    if scope:
-        indexed = [chunk for chunk in chunks if scope.matches(chunk)]
+    scopes = policy_scopes(question)
+    if scopes:
+        indexed = [chunk for chunk in chunks if any(scope.matches(chunk) for scope in scopes)]
         if indexed:
-            ranked = {_retrieval_identity(chunk): chunk for chunk in results if scope.matches(chunk)}
+            ranked = {_retrieval_identity(chunk): chunk for chunk in results}
             results = [dict(ranked.get(_retrieval_identity(chunk), chunk)) for chunk in indexed]
+    elif validate_relevance:
+        # A high lexical rank alone does not establish that the handbook can
+        # answer a question (e.g. "laptop miễn phí" shares "miễn phí").
+        known_terms = set(getattr(vectorizer, "vocabulary", {})) or set(lexical_terms(
+            " ".join(str(c.get("text", "")) for c in chunks)
+        ))
+        if not any(context_is_relevant(analyze_query(variant), results, known_terms=known_terms)
+                   for variant in generate_search_queries(question)):
+            return []
 
     for result in results:
         if "_context_complete" not in result:
@@ -530,15 +550,18 @@ def _parse_claim_citations(raw_line: str) -> tuple[str, list[dict[str, Any]]]:
         art_m = re.search(r"Điều\s+(\d+)", s, re.IGNORECASE)
         if art_m:
             info["article"] = int(art_m.group(1))
-        cl_m = re.search(r"Khoản\s+(\d+)", s, re.IGNORECASE)
+        cl_m = re.search(r"Khoản\s+(\d+(?:\s*(?:,|và)\s*\d+)*)", s, re.IGNORECASE)
         if cl_m:
-            info["clause"] = int(cl_m.group(1))
-        p_m = re.search(r"Phần\s+([0-9.]+)", s, re.IGNORECASE)
+            info["clauses"] = [int(value) for value in re.findall(r"\d+", cl_m.group(1))]
+            info["clause"] = info["clauses"][0]
+        p_m = re.search(r"Phần\s+(\d+(?:\.\d+)*)", s, re.IGNORECASE)
         if p_m:
             info["part"] = p_m.group(1)
-        pg_m = re.search(r"Trang\s+(?:PDF\s+)?(\d+)", s, re.IGNORECASE)
+        pg_m = re.search(r"Trang\s+(?:PDF\s+)?(\d+)(?:\s*[-–—]\s*(\d+))?", s, re.IGNORECASE)
         if pg_m:
             info["page"] = int(pg_m.group(1))
+            if pg_m.group(2):
+                info["page_end"] = int(pg_m.group(2))
         doc_m = re.search(r"Tài liệu\s+(\d+)", s, re.IGNORECASE)
         if doc_m:
             info["document"] = int(doc_m.group(1))
@@ -552,6 +575,69 @@ def _parse_claim_citations(raw_line: str) -> tuple[str, list[dict[str, Any]]]:
     )
     clean = re.sub(r"\s+", " ", clean).strip(" .;,*-")
     return clean, citations
+
+
+def _answer_claims(answer: str) -> list[str]:
+    """Include prose after bullets as well, so uncited text cannot slip through."""
+    claims = []
+    for line in answer.splitlines():
+        line = re.sub(r"^(?:[-*]\s+|\d+\.\s+|#+\s*)", "", line.strip())
+        if line:
+            claims.extend(re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-ỸĐ])", line))
+    return claims
+
+
+def _numbers(text: str) -> set[str]:
+    return {number.replace(" ", "").replace(",", ".") for number in re.findall(
+        r"(?<![\w])\d+(?:[.,]\d+)?\s*%?", text
+    )}
+
+
+def _numeric_conditions(text: str) -> set[tuple[str, str]]:
+    aliases = {"tối thiểu": "ge", "ít nhất": "ge", "không dưới": "ge",
+               "tối đa": "le", "không quá": "le", "không vượt quá": "le",
+               "dưới": "lt", "trên": "gt"}
+    pattern = "|".join(aliases)
+    return {(aliases[bound], number.replace(",", ".")) for bound, number in re.findall(
+        rf"\b({pattern})\s+(\d+(?:[.,]\d+)?)", text.casefold(),
+    )}
+
+
+def _quantities(text: str) -> set[tuple[str, str]]:
+    return {(number.replace(",", "."), unit) for number, unit in re.findall(
+        r"(?<!\w)(\d+(?:[.,]\d+)?)\s*(tín chỉ|học kỳ|lần|năm|%)", text.casefold(),
+    )}
+
+
+def _citation_matches(cite: dict, chunk: dict, document: int) -> bool:
+    if not cite:
+        return False
+    if any(key in cite and cite[key] != value for key, value in (
+        ("document", document), ("part", chunk.get("part")), ("article", chunk.get("article")),
+    )):
+        return False
+    if "clauses" in cite and not set(cite["clauses"]).issubset(chunk.get("clauses") or []):
+        return False
+    if "page" in cite:
+        start = chunk.get("page_start")
+        end = chunk.get("page_end") or start
+        cited_end = cite.get("page_end", cite["page"])
+        if start is None or not start <= cite["page"] <= cited_end <= end:
+            return False
+    return True
+
+
+def _citation_text(chunk: dict, cite: dict) -> str:
+    text = str(chunk.get("text") or "")
+    if "clause" not in cite:
+        return text
+    clauses = set(chunk.get("clauses") or [])
+    # A single-clause fragment can start in the middle of a PDF page.
+    selected = frozenset(cite.get("clauses", [cite["clause"]]))
+    if clauses == selected:
+        return text
+    from .policy_sections import Scope, scope_excerpt
+    return scope_excerpt(chunk, Scope(chunk.get("part"), chunk.get("article"), selected))
 
 
 def _clean_tokens(text: str, stopwords: set[str]) -> set[str]:
@@ -636,15 +722,7 @@ def _filter_supporting_sources(results: list[dict], answer: str) -> list[dict]:
         "điều", "khoản", "trang", "sổ", "tay", "utc", "k67", "vay", "vốn",
     }
 
-    lines = [l.strip() for l in answer.splitlines() if l.strip()]
-    claims_to_check: list[str] = []
-    for l in lines:
-        if l.startswith(("- ", "* ")):
-            claims_to_check.append(l[2:].strip())
-        elif re.match(r"^\d+\.\s+", l):
-            claims_to_check.append(re.sub(r"^\d+\.\s+", "", l).strip())
-    if not claims_to_check:
-        claims_to_check = [s.strip() for s in re.split(r"(?<=[.!?])\s+", answer) if s.strip()]
+    claims_to_check = _answer_claims(answer)
 
     verified_sources: list[dict] = []
     seen: dict[tuple[object, ...], dict] = {}
@@ -653,39 +731,35 @@ def _filter_supporting_sources(results: list[dict], answer: str) -> list[dict]:
         clean_claim, citations = _parse_claim_citations(raw_claim)
         if not clean_claim:
             continue
+        if any(not any(_citation_matches(cite, chunk, idx) for idx, chunk in enumerate(results, 1))
+               for cite in citations):
+            continue
 
         claim_tokens = _clean_tokens(clean_claim, stopwords)
-        claim_numbers = set(
-            re.findall(r"(?<![A-Za-z0-9_/-])\d+(?:[.,]\d+)?%?(?![A-Za-z0-9_/-])", clean_claim)
-        )
-
-        explicit = [cite for cite in citations if cite]
+        claim_numbers = _numbers(clean_claim)
 
         matching_chunks: list[tuple[float, dict, str]] = []
         for idx, chunk in enumerate(results, start=1):
-            c_text = str(chunk.get("text") or "")
+            matching_cites = [cite for cite in citations if _citation_matches(cite, chunk, idx)]
+            if citations and not matching_cites:
+                continue
+            # Evidence and numbers must belong to the cited clause, not a
+            # neighboring rule in the same article.
+            cite = matching_cites[0] if matching_cites else {}
+            c_text = _citation_text(chunk, cite)
             c_tokens = _clean_tokens(c_text, stopwords)
             overlap = len(claim_tokens & c_tokens)
-
-            page_start = chunk.get("page_start")
-            page_end = chunk.get("page_end") or page_start
-            matched_cite = any(
-                cite.get("document", idx) == idx
-                and cite.get("article", chunk.get("article")) == chunk.get("article")
-                and cite.get("part", chunk.get("part")) == chunk.get("part")
-                and ("clause" not in cite or cite["clause"] in (chunk.get("clauses") or []))
-                and ("page" not in cite or (page_start is not None and page_start <= cite["page"] <= page_end))
-                for cite in explicit
-            )
-            if explicit and not matched_cite:
+            if claim_tokens and overlap / len(claim_tokens) < 0.45:
                 continue
 
-            evidence_numbers = {
-                num.replace(",", ".") for num in re.findall(
-                    r"(?<![\w/-])\d+(?:[.,]\d+)?%?(?![\w/-])", c_text
-                )
-            }
-            num_ok = {num.replace(",", ".") for num in claim_numbers} <= evidence_numbers
+            matched_cite = bool(matching_cites)
+            num_ok = claim_numbers.issubset(_numbers(c_text))
+            num_ok = num_ok and _numeric_conditions(clean_claim).issubset(_numeric_conditions(c_text))
+            num_ok = num_ok and _quantities(clean_claim).issubset(_quantities(c_text))
+            negations = {"không", "chưa", "cấm"}
+            claim_negations = negations & set(lexical_terms(clean_claim))
+            if claim_negations - set(lexical_terms(c_text)):
+                continue
 
             evidence = _extract_best_evidence_sentence(
                 c_text, claim_tokens, stopwords, clean_claim=clean_claim
@@ -720,7 +794,8 @@ def _filter_supporting_sources(results: list[dict], answer: str) -> list[dict]:
 
             if is_supported:
                 score = (100.0 if matched_cite else 0.0) + float(overlap) + float(sent_overlap)
-                matching_chunks.append((score, chunk, evidence))
+                cited_chunk = {**chunk, "clauses": cite["clauses"]} if "clauses" in cite else chunk
+                matching_chunks.append((score, cited_chunk, evidence))
 
         if matching_chunks:
             matching_chunks.sort(key=lambda x: x[0], reverse=True)
@@ -746,6 +821,7 @@ def _filter_supporting_sources(results: list[dict], answer: str) -> list[dict]:
             )
             if key in seen:
                 src = seen[key]
+                src["clauses"] = sorted(set(src["clauses"]) | set(best_chunk.get("clauses") or []))
                 if clean_claim not in src["claims"]:
                     src["claims"].append(clean_claim)
                 if best_evidence not in src["evidence"]:
@@ -798,7 +874,11 @@ def chat_with_sources(
         bm25_index=bm25_index,
         retrieval_mode=retrieval_mode,
         top_k=top_k,
+        validate_relevance=True,
     )
+
+    if not results:
+        return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, public_only)
 
     if any(not result.get("_context_complete", True) for result in results):
         return _unavailable_handbook(INCOMPLETE_CONTEXT_ANSWER, public_only)
@@ -806,6 +886,11 @@ def chat_with_sources(
     context_chunks = prepare_answer_context(question, results, chunks) if public_only else _prepare_chat_context(results, chunks)
     if not context_chunks:
         return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, public_only)
+    if public_only:
+        from .policy_sections import guide_context, policy_scopes
+        if not guide_context(question, chunks) and not policy_scopes(question):
+            if not context_is_relevant(analyze_query(question), context_chunks, known_terms=vectorizer.vocabulary.keys()):
+                return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, public_only)
 
     if DEBUG_RAG:
         print("\n========== DEBUG CONTEXT CHUNKS ==========")
@@ -820,7 +905,16 @@ def chat_with_sources(
             print(chunk.get("text", ""))
         print("\n========== END DEBUG CONTEXT CHUNKS ==========\n")
 
-    return answer_from_chat_context(question, context_chunks, history, public_only=public_only, online=online)
+    try:
+        response = answer_from_chat_context(question, context_chunks, history, public_only=public_only, online=online)
+    except (RuntimeError, ValueError):
+        fallback = extractive_answer(question, context_chunks)
+        if fallback:
+            return fallback
+        raise
+    if not response["sources"]:
+        return extractive_answer(question, context_chunks) or response
+    return response
 
 
 def _unavailable_handbook(answer: str, public_only: bool) -> dict:
@@ -831,13 +925,12 @@ def _unavailable_handbook(answer: str, public_only: bool) -> dict:
 
 
 def prepare_answer_context(question: str, results: list[dict], chunks: list[dict]) -> list[dict]:
-    from .policy_sections import complementary_scopes, guide_context, policy_scope
+    from .policy_sections import complementary_scopes, guide_context, policy_scopes
 
     if guide := guide_context(question, chunks):
         return guide
     context = _prepare_chat_context(results, chunks)
-    scope = policy_scope(question)
-    scopes = (*((scope,) if scope else ()), *complementary_scopes(question))
+    scopes = (*policy_scopes(question), *complementary_scopes(question))
     if scopes:
         additional = [chunk for chunk in chunks if any(scope.matches(chunk) for scope in scopes)]
         context.extend(chunk for chunk in _prepare_chat_context(additional, chunks) if chunk not in context)
@@ -893,6 +986,42 @@ def _focused_policy_reply(question: str, grounded: dict) -> dict:
     return grounded
 
 
+def extractive_answer(question: str, context_chunks: list[dict]) -> dict | None:
+    """Offer original evidence when model text cannot be verified or generated.
+
+    The response explicitly contains excerpts, not an eligibility decision.
+    This path cannot manufacture a new policy fact or a personal record.
+    """
+    variants = [analyze_query(variant) for variant in generate_search_queries(question)]
+    relevant = [chunk for chunk in context_chunks
+                if any(context_is_relevant(analysis, [chunk]) for analysis in variants)]
+    # A neighboring policy may mention the requested benefit in passing.
+    # Prefer the governing article title when it matches the actual topic.
+    focus = set(variants[0].focus_terms) if variants else set()
+    if focus:
+        title_scores = [(chunk, len(focus & set(lexical_terms(str(chunk.get("article_title") or "")))))
+                        for chunk in relevant]
+        best = max((score for _, score in title_scores), default=0)
+        if best / len(focus) >= 0.75:
+            relevant = [chunk for chunk, score in title_scores if score >= best * 0.9]
+    sources = _select_sources(relevant[:4])
+    passages = []
+    for source in sources:
+        evidence = "\n\n".join(source["evidence"])
+        source["claims"] = list(source["evidence"])
+        location = [f"Phần {source['part']}"] if source.get("part") else []
+        if source.get("article") is not None:
+            location.append(f"Điều {source['article']}")
+        if source.get("clauses"):
+            location.append("Khoản " + ", ".join(map(str, source["clauses"])))
+        if source.get("page_start") is not None:
+            location.append(f"Trang {source['page_start']}")
+        passages.append(evidence + ("\n\n*(" + ", ".join(location) + ")*" if location else ""))
+    if not passages:
+        return None
+    return {"answer": EXTRACTIVE_ANSWER_PREFIX + "\n\n" + "\n\n".join(passages), "sources": sources}
+
+
 def answer_from_chat_context(
     question: str,
     context_chunks: list[dict],
@@ -902,7 +1031,7 @@ def answer_from_chat_context(
     online: bool = True,
 ) -> dict:
     """Generate the handbook answer and attach supporting citations."""
-    from .policy_sections import answer_policy_scope, complementary_scopes, guide_answer, policy_answer, policy_scope
+    from .policy_sections import answer_policy_scope, complementary_scopes, guide_answer, policy_answer, policy_scopes
 
     if guide := guide_answer(context_chunks):
         return guide
@@ -916,6 +1045,8 @@ def answer_from_chat_context(
         supplemental = [result for scope in extra_scopes if (result := answer_policy_scope(scope, context_chunks))]
         primary = grounded_policy or (supplemental[0] if supplemental else extractive_handbook(question, context_chunks))
         if grounded_policy and not extra_scopes:
+            if grounded_policy["answer"].startswith("**So sánh"):
+                return {**grounded_policy, "processing": {"generation_mode": "local"}}
             focused = _focused_policy_reply(question, grounded_policy)
             if focused is not grounded_policy:
                 return {**focused, "processing": {"generation_mode": "local"}}
@@ -927,8 +1058,7 @@ def answer_from_chat_context(
         scoped = bool(grounded_policy or supplemental)
         exhaustive = scoped or analyze_query(question).requires_complete_coverage
         requested = set(extra_scopes)
-        if scope := policy_scope(question):
-            requested.add(scope)
+        requested.update(policy_scopes(question))
         missing = ()
         if any(
             not scope.clauses <= {clause for source in sources
@@ -964,8 +1094,20 @@ def answer_from_chat_context(
 
     if is_refusal:
         sources = []
+        # Only a standalone refusal can bypass claim validation. A model can
+        # otherwise prepend a refusal and append an unsupported conclusion.
+        safe_refusal = re.fullmatch(
+            r"(?:Không tìm thấy|Không có) (?:thông tin|tài liệu) liên quan"
+            r"(?: trong sổ tay(?: sinh viên)?(?: UTC K67)?)?[.!]*", answer.strip(), re.IGNORECASE,
+        )
+        if not safe_refusal:
+            return {"answer": NO_RELEVANT_DOCUMENT_ANSWER, "sources": []}
     else:
         sources = _filter_supporting_sources(context_chunks, answer)
+        verified = {_normalized_text(claim) for source in sources for claim in source["claims"]}
+        claims = [_parse_claim_citations(line)[0] for line in _answer_claims(answer)]
+        if not sources or any(_normalized_text(claim) not in verified for claim in claims if claim):
+            return {"answer": INVALID_CITATION_ANSWER, "sources": []}
 
     return {"answer": answer, "sources": sources}
 

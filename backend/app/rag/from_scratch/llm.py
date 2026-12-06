@@ -126,8 +126,11 @@ def _request_gemini(
             break
         except HTTPError as exc:
             retryable = exc.code in TRANSIENT_STATUS
-            reason = ("rate_limit" if exc.code == 429 else
-                      "configuration" if exc.code in {401, 403, 404} else "provider")
+            reason = (
+                "rate_limit" if exc.code == 429
+                else "configuration" if exc.code in {401, 403, 404}
+                else "provider"
+            )
             exc.close()
         except (URLError, TimeoutError):
             retryable = True
@@ -141,13 +144,22 @@ def _request_gemini(
 
     if usage is not None:
         info = response_data.get("usageMetadata") or {}
-        usage.update({key: info[key] for key in ("promptTokenCount", "totalTokenCount", "thoughtsTokenCount", "candidatesTokenCount")
-                      if isinstance(info.get(key), int) and info[key] >= 0})
+        usage.update({
+            key: info[key]
+            for key in ("promptTokenCount", "totalTokenCount", "thoughtsTokenCount", "candidatesTokenCount")
+            if isinstance(info.get(key), int) and info[key] >= 0
+        })
+
     candidates = response_data.get("candidates", [])
     if candidates and "content" in candidates[0]:
         parts = candidates[0]["content"].get("parts", [])
-        if parts and "text" in parts[0]:
-            return parts[0]["text"].strip()
+        texts = [
+            part["text"]
+            for part in parts
+            if isinstance(part, dict) and "text" in part and not part.get("thought")
+        ]
+        if texts:
+            return "".join(texts).strip()
 
     return "Không nhận được phản hồi từ Gemini API."
 

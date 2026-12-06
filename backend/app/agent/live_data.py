@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.agent.routing import ACADEMIC_TZ, Plan
 from app.agent.student_api import RESOURCES, PortalError, StudentAPI
@@ -17,6 +17,11 @@ Code = Annotated[str, Field(min_length=1, max_length=32)]
 Points = Annotated[float, Field(ge=0, le=10)]
 Count = Annotated[int, Field(ge=0, le=9999)]
 Money = Annotated[int, Field(ge=0, le=1_000_000_000_000)]
+TermNumber = Annotated[int, Field(ge=1, le=40)]
+StudyYear = Annotated[int, Field(ge=1, le=20)]
+GradePoint = Annotated[float, Field(ge=0, le=4)]
+Details = Annotated[str, Field(max_length=1000)]
+CalendarDate = date
 MAX_ROWS = 30
 
 
@@ -28,25 +33,23 @@ class Profile(PortalData):
     display_name: Title
     program: Title
     cohort: Code
-    admission_year: int | None = None
-    year: int | None = None
+    id: Code | None = None
+    group: Code | None = None
+    birth_date: date | None = None
+    gender: Title | None = None
+    email: Annotated[str, Field(max_length=320)] | None = None
+    phone: Code | None = None
+    address: Details | None = None
+    citizen_id: Code | None = None
+    bank_account: Annotated[str, Field(max_length=64)] | None = None
+    advisor_name: Title | None = None
+    admission_year: Annotated[int, Field(ge=1900, le=2100)] | None = None
+    year: StudyYear | None = None
     academic_year: Code | None = None
-    current_term: int | None = None
-    semester_in_year: int | None = None
+    current_term: TermNumber | None = None
+    semester_in_year: Annotated[int, Field(ge=1, le=4)] | None = None
+    completed_semesters: Annotated[int, Field(ge=0, le=40)] | None = None
     status: Title | None = None
-
-
-class Grade(PortalData):
-    code: Code
-    course: Title
-    credits: Count
-    score: Points
-    passed: bool
-    term_number: int | None = None
-    grade_point: Annotated[float, Field(ge=0, le=4)] | None = None
-    letter: str | None = None
-    included_in_gpa: bool | None = None
-    attempt_type: Literal["first", "retake", "improvement"] | None = None
 
 
 class GradeComponents(PortalData):
@@ -55,35 +58,60 @@ class GradeComponents(PortalData):
     final: Points | None = None
 
 
-class SemesterCourse(PortalData):
+class CourseAttempt(PortalData):
     code: Code
     course: Title
     credits: Count
-    score: Points | None = None
+    id: Annotated[str, Field(max_length=128)] | None = None
+    prerequisites: list[Code] = Field(default_factory=list, max_length=180)
+    kind: Title | None = None
+    term_number: TermNumber | None = None
+    year: StudyYear | None = None
+    term: Title | None = None
+    academic_year: Code | None = None
+    letter: Code | None = None
+    grade_point: GradePoint | None = None
+    attempt_type: Literal["first", "retake", "improvement"] | None = None
     components: GradeComponents | None = None
     attempt_type: Literal["first", "retake", "improvement"] | None = None
 
 
+class Grade(CourseAttempt):
+    score: Points
+    passed: bool
+
+
+class SemesterCourse(CourseAttempt):
+    score: Points | None = None
+    passed: bool | None = None
+
+
 class Semester(PortalData):
-    number: Annotated[int, Field(ge=1, le=40)]
+    number: TermNumber
     label: Title
-    gpa: Annotated[float, Field(ge=0, le=4)] | None = None
+    academic_year: Code | None = None
+    year: StudyYear | None = None
+    semester_in_year: Annotated[int, Field(ge=1, le=4)] | None = None
+    starts_on: date | None = None
+    status: Title | None = None
+    gpa: GradePoint | None = None
     earned_credits: Count = 0
+    attempted_credits: Count | None = None
+    cumulative_gpa: GradePoint | None = None
     cumulative_credits: Count | None = None
-    cumulative_gpa: Annotated[float, Field(ge=0, le=4)] | None = None
-    courses: list[SemesterCourse] = Field(default_factory=list)
-    academic_year: str | None = None
-    semester_in_year: int | None = None
-    status: str | None = None
+    courses: list[SemesterCourse] = Field(default_factory=list, max_length=180)
 
 
 class Grades(PortalData):
-    gpa: Annotated[float, Field(ge=0, le=4)] | None
+    gpa: GradePoint | None
     earned_credits: Count
-    current_term: int | None = None
     gpa_credits: Count | None = None
     gpa_weighted_points: Annotated[float, Field(ge=0, le=40_000)] | None = None
-    courses: list[Grade] = Field(default_factory=list)
+    term: Title | None = None
+    current_term: TermNumber | None = None
+    latest_completed_term: Title | None = None
+    semester_gpa: GradePoint | None = None
+    courses: list[Grade] = Field(default_factory=list, max_length=4000)
     semesters: list[Semester] = Field(default_factory=list, max_length=40)
 
 
@@ -94,70 +122,168 @@ class CalendarEntry(PortalData):
     code: Code
     course: Title
     room: Code
+    term_number: TermNumber | None = None
+    academic_year: Code | None = None
+    semester_in_year: Annotated[int, Field(ge=1, le=4)] | None = None
 
 
 class Calendar(PortalData):
-    entries: list[CalendarEntry]
+    entries: list[CalendarEntry] = Field(max_length=4000)
+    history: list[CalendarEntry] = Field(default_factory=list, max_length=4000)
 
 
 class Tuition(PortalData):
     term: Title
     balance_vnd: Money
+    current_term: TermNumber | None = None
+    term_number: TermNumber | None = None
+    due_date: date | None = None
+    history: list["TuitionTerm"] = Field(default_factory=list, max_length=40)
+
+
+class TuitionTerm(PortalData):
+    term: Title
+    term_number: TermNumber
+    charge_vnd: Money | None = None
+    paid_vnd: Money | None = None
+    balance_vnd: Money
+    due_date: date | None = None
 
 
 class Training(PortalData):
     term: Title | None = None
     score: Annotated[int, Field(ge=0, le=100)] | None = None
-    term_number: int | None = None
-    current_term: int | None = None
+    term_number: TermNumber | None = None
+    current_term: TermNumber | None = None
     history: list["TrainingTerm"] = Field(default_factory=list, max_length=40)
 
 
 class TrainingTerm(PortalData):
     term: Title
-    term_number: int
+    term_number: TermNumber
     score: Annotated[int, Field(ge=0, le=100)]
 
 
 class Curriculum(PortalData):
     program: Title
     required_credits: Count
-    current_term: int | None = None
+    current_term: TermNumber | None = None
     courses: list["CurriculumCourse"] = Field(default_factory=list, max_length=180)
 
 
 class CurriculumCourse(PortalData):
     code: Code
     course: Title
-    term_number: int
-    planned_term: int | None = None
+    term_number: TermNumber
+    planned_term: TermNumber | None = None
+    year: StudyYear | None = None
     credits: Count
-    prerequisites: list[Code] = Field(default_factory=list)
-    unmet_prerequisites: list[Code] = Field(default_factory=list)
-    progress: str | None = None
-    kind: str | None = None
-    classification: str | None = None
+    prerequisites: list[Code] = Field(default_factory=list, max_length=180)
+    unmet_prerequisites: list[Code] = Field(default_factory=list, max_length=180)
+    progress: Title | None = None
+    kind: Title | None = None
+    official_score: Points | None = None
+
+
+class GraduationStandard(PortalData):
+    label: Title
+    completed: bool
 
 
 class GraduationAssessment(PortalData):
-    target_gpa: Annotated[float, Field(ge=0, le=4)]
-    remaining_gpa_required: Annotated[float, Field(ge=0)] | None = None
+    target_gpa: GradePoint | None = None
+    # Values above four explicitly describe an unreachable target in the portal.
+    remaining_gpa_required: Annotated[float, Field(ge=0, le=100)] | None = None
 
 
 class Graduation(PortalData):
     earned_credits: Count
     required_credits: Count
-    requirements: list[Title] = Field(default_factory=list)
-    current_term: int | None = None
-    standard_terms: int | None = None
-    expected_credits: Count | None = None
-    overdue_required: list[Title] = Field(default_factory=list)
-    official_gpa: Annotated[float, Field(ge=0, le=4)] | None = None
+    remaining_credits: Count | None = None
+    requirements: list[Title] = Field(default_factory=list, max_length=180)
+    missing_required: list[CurriculumCourse] = Field(default_factory=list, max_length=180)
+    standards: list[GraduationStandard] = Field(default_factory=list, max_length=40)
     assessment: GraduationAssessment | None = None
+    current_term: TermNumber | None = None
+    standard_terms: TermNumber | None = None
+    expected_credits: Count | None = None
+    overdue_required: list[Title] = Field(default_factory=list, max_length=180)
+    official_gpa: GradePoint | None = None
+
+
+class Announcement(PortalData):
+    title: Title
+    category: Code | None = None
+    date: CalendarDate | None = None
 
 
 class Announcements(PortalData):
-    titles: list[Title]
+    titles: list[Title] = Field(default_factory=list, max_length=1000)
+    items: list[Announcement] = Field(default_factory=list, max_length=1000)
+
+    @model_validator(mode="after")
+    def preserve_legacy_titles(self):
+        if not self.items and self.titles:
+            self.items = [Announcement(title=title) for title in self.titles]
+        elif not self.titles and self.items:
+            self.titles = [item.title for item in self.items]
+        return self
+
+
+class Award(PortalData):
+    term_number: TermNumber
+    term: Title
+    title: Title
+    amount_vnd: Money
+
+
+class Awards(PortalData):
+    items: list[Award] = Field(max_length=400)
+
+
+class Warning(PortalData):
+    term_number: TermNumber
+    term: Title
+    title: Title
+    status: Title | None = None
+
+
+class Warnings(PortalData):
+    items: list[Warning] = Field(max_length=400)
+
+
+class Decision(PortalData):
+    decision_no: Code
+    date: date
+    title: Title
+    category: Code | None = None
+    status: Title | None = None
+
+
+class Decisions(PortalData):
+    items: list[Decision] = Field(max_length=400)
+
+
+class Certificate(PortalData):
+    name: Title
+    provider: Title | None = None
+    issued_date: date | None = None
+    score_or_level: Title | None = None
+    status: Title | None = None
+
+
+class Certificates(PortalData):
+    items: list[Certificate] = Field(max_length=400)
+
+
+class RegistrationSelection(PortalData):
+    code: Code
+    date: date
+
+
+class Registration(PortalData):
+    plans: Annotated[dict[Code, Annotated[list[tuple[Code, Title]], Field(max_length=180)]], Field(max_length=32)] = Field(default_factory=dict)
+    selections: Annotated[dict[Code, RegistrationSelection | None], Field(max_length=32)] = Field(default_factory=dict)
 
 
 MODELS = {
@@ -170,6 +296,11 @@ MODELS = {
     LiveTool.CURRICULUM: Curriculum,
     LiveTool.GRADUATION: Graduation,
     LiveTool.ANNOUNCEMENTS: Announcements,
+    LiveTool.AWARDS: Awards,
+    LiveTool.WARNINGS: Warnings,
+    LiveTool.DECISIONS: Decisions,
+    LiveTool.CERTIFICATES: Certificates,
+    LiveTool.REGISTRATION: Registration,
 }
 
 
@@ -185,11 +316,7 @@ class LiveResult:
     grades_by_code: dict[str, Grade] = field(default_factory=dict)
     exam_entries: CalendarRows = field(default_factory=list)
     term_grades: list[Grade] = field(default_factory=list)
-    selected_term: int | None = None
-    referenced_course: str | None = None
-    record: PortalData | None = None
-    calendar_entries: CalendarRows = field(default_factory=list)
-    selected_courses: list[SemesterCourse] = field(default_factory=list)
+    payload: PortalData | None = None
 
 
 def _table(tool: LiveTool, title: str, columns: list[str], rows: list) -> DataTable:
@@ -204,7 +331,7 @@ def _selected_entries(entries: CalendarRows, plan: Plan, tool: LiveTool) -> Cale
         entries = [entry for entry in entries if plan.week_start <= entry.date < plan.week_start + timedelta(days=7)]
     else:
         entries = [entry for entry in entries if entry.date >= today]
-    if tool == LiveTool.SCHEDULE and plan.period:
+    if plan.period:
         start, end = {"sang": (0, 12), "chieu": (12, 18), "toi": (18, 24)}[plan.period]
         entries = [entry for entry in entries if start <= entry.start.hour < end]
     return sorted(entries, key=lambda entry: (entry.date, entry.start))
@@ -446,22 +573,23 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
                                   [[data.display_name, data.program, data.cohort]])
         result.analysis_fields = {"year": data.year, "term": data.current_term}
     elif isinstance(data, Grades):
-        courses = [grade for grade in data.courses if not plan.failed_only or not grade.passed]
-        gpa_label = f"GPA tích lũy **{data.gpa:.2f}/4**" if data.gpa is not None else "Chưa có GPA tích lũy chính thức"
-        result.summary = f"{gpa_label} · **{data.earned_credits} tín chỉ** tích lũy."
-        if plan.failed_only:
-            result.summary += f" Bảng điểm ghi nhận **{len(courses)} học phần chưa đạt**."
-        result.analysis_fields = {
-            "gpa": data.gpa, "earned_credits": data.earned_credits,
-            "failed_courses": sum(not grade.passed for grade in data.courses),
-        }
         for grade in data.courses:
             current = result.grades_by_code.get(grade.code)
             if current is None or grade.score > current.score:
                 result.grades_by_code[grade.code] = grade
-        if plan.intent in ("term_courses", "course_review"):
-            _term_courses(data, plan, result)
-        elif plan.academic_view == "semester_grades":
+        official = list(result.grades_by_code.values())
+        attempts = data.courses if not plan.failed_only or plan.historical_failures else official
+        courses = [grade for grade in attempts if not plan.failed_only or not grade.passed]
+        gpa_label = f"GPA tích lũy **{data.gpa:.2f}/4**" if data.gpa is not None else "Chưa có GPA tích lũy chính thức"
+        result.summary = f"{gpa_label} · **{data.earned_credits} tín chỉ** tích lũy."
+        if plan.failed_only:
+            label = "lượt học chưa đạt trong lịch sử" if plan.historical_failures else "học phần còn chưa đạt"
+            result.summary += f" Bảng điểm ghi nhận **{len(courses)} {label}**."
+        result.analysis_fields = {
+            "gpa": data.gpa, "earned_credits": data.earned_credits,
+            "failed_courses": sum(not grade.passed for grade in official),
+        }
+        if plan.academic_view == "semester_grades":
             _semester_comparison(data, result)
         elif plan.intent == "term_grades" and (plan.term is not None or plan.academic_year):
             selected = grade_term(plan, data)
@@ -488,14 +616,12 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
                 [[g.code, g.course, g.credits, g.score, "Đạt" if g.passed else "Chưa đạt"] for g in courses],
             )
     elif isinstance(data, Calendar):
-        entries = _selected_entries(data.entries, plan, tool)
-        result.calendar_entries = entries
+        candidates = [*data.history, *data.entries] if plan.day or plan.week_start else data.entries
+        entries = _selected_entries(candidates, plan, tool)
         label = RESOURCES[tool].label
         selected_date = f" ngày {plan.day:%d/%m/%Y}" if plan.day else ""
-        if plan.week_start:
-            selected_date = f" từ {plan.week_start:%d/%m} đến {plan.week_start + timedelta(days=6):%d/%m/%Y}"
         period = {"sang": "buổi sáng", "chieu": "buổi chiều", "toi": "buổi tối"}.get(plan.period, "")
-        if tool == LiveTool.SCHEDULE and period:
+        if period:
             selected_date += f" ({period})"
         result.summary = (f"{label}{selected_date} · **{len(entries)} mục**." if entries
                           else f"Cổng chưa ghi nhận {label.lower()}{selected_date}.")
@@ -581,6 +707,33 @@ def _project(tool: LiveTool, data: BaseModel, plan: Plan, result: LiveResult) ->
                           ", ".join(row.unmet_prerequisites) or "—"] for row in courses])
     elif isinstance(data, Announcements):
         result.table = _table(tool, "Thông báo", ["Tiêu đề"], [[title] for title in data.titles])
+    elif isinstance(data, Awards):
+        result.summary = f"Hồ sơ ghi nhận **{len(data.items)} học bổng**."
+        result.table = _table(tool, "Học bổng đã nhận", ["Kỳ", "Học bổng", "Số tiền (VND)"],
+                              [[item.term, item.title, item.amount_vnd] for item in data.items])
+    elif isinstance(data, Warnings):
+        result.summary = f"Hồ sơ ghi nhận **{len(data.items)} cảnh báo học tập**."
+        result.table = _table(tool, "Lịch sử cảnh báo học tập", ["Kỳ", "Cảnh báo", "Trạng thái"],
+                              [[item.term, item.title, item.status or "—"] for item in data.items])
+    elif isinstance(data, Decisions):
+        result.summary = f"Hồ sơ ghi nhận **{len(data.items)} quyết định**."
+        result.table = _table(tool, "Quyết định sinh viên", ["Số quyết định", "Ngày", "Tiêu đề", "Loại", "Trạng thái"],
+                              [[item.decision_no, item.date.isoformat(), item.title, item.category or "—",
+                                item.status or "—"] for item in data.items])
+    elif isinstance(data, Certificates):
+        result.summary = f"Hồ sơ ghi nhận **{len(data.items)} chứng chỉ**."
+        result.table = _table(tool, "Chứng chỉ", ["Chứng chỉ", "Đơn vị cấp", "Ngày cấp", "Điểm / trình độ", "Trạng thái"],
+                              [[item.name, item.provider or "—", item.issued_date.isoformat() if item.issued_date else "—",
+                                item.score_or_level or "—", item.status or "—"] for item in data.items])
+    elif isinstance(data, Registration):
+        rows = []
+        for key in dict.fromkeys([*data.plans, *data.selections]):
+            selection = data.selections.get(key)
+            title = next((title for code, title in data.plans.get(key, [])
+                          if selection and code == selection.code), "—")
+            rows.append([key, selection.code if selection else "—", title,
+                         selection.date.isoformat() if selection else "—"])
+        result.table = _table(tool, "Đăng ký và nguyện vọng", ["Nhóm", "Mã đã chọn", "Lựa chọn", "Ngày đăng ký"], rows)
 
 
 def read_live(api: StudentAPI, tool: LiveTool, plan: Plan) -> LiveResult:
@@ -589,9 +742,9 @@ def read_live(api: StudentAPI, tool: LiveTool, plan: Plan) -> LiveResult:
     try:
         raw, source.retrieved_at = api.read(tool)
         if raw:
-            result.record = MODELS[tool].model_validate(raw)
+            result.payload = MODELS[tool].model_validate(raw)
             if not plan.analysis:
-                _project(tool, result.record, plan, result)
+                _project(tool, result.payload, plan, result)
         else:
             source.status = "empty"
     except PortalError as exc:

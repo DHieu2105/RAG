@@ -8,21 +8,30 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 
-from app.agent.routing import academic_assumptions, requests_another_student
-from app.agent.understanding import fold, interpret
+from app.agent.conversation import (
+    OUT_OF_SCOPE_ANSWER,
+    conversational_llm_reply,
+    needs_conversational_llm,
+    strip_greeting_prefix,
+)
+from app.agent.routing import fold, requests_another_student
+from app.agent.understanding import rewrite
 from app.deadline import run_before_deadline
 from app.rag.from_scratch.bm25 import build_bm25_index
 from app.rag.from_scratch.index_store import INDEX_PATH, load_index, save_index
 from app.rag.from_scratch.policy_sections import policy_scope
 from app.rag.from_scratch.pipeline import (
+    AnswerState,
     HYBRID_RETRIEVAL_MODE,
     SUPPORTED_RETRIEVAL_MODES,
+    _prepare_chat_context,
     build_index,
     chat_with_sources,
+    classify_answer_state,
 )
-from app.rag.from_scratch.query_understanding import normalize_query
-from app.schemas.chat import ChatRequest, ChatResponse
-from app.schemas.agent import ConversationContext
+from app.rag.from_scratch.policy_sections import Scope, scope_excerpt
+from app.rag.from_scratch.query_understanding import has_personal_reference, is_personal_record_lookup, normalize_query
+from app.schemas.chat import ChatRequest, ChatResponse, ChatSource, ProcessingInfo
 
 
 rag_chat = chat_with_sources
@@ -111,63 +120,55 @@ async def chat_endpoint_with_deadline(request: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=500, detail="Không thể xử lý câu hỏi.") from None
 
 
+def _scope_sources(scope: Scope) -> list[ChatSource]:
+    try:
+        chunks, _, _ = get_rag_index()
+    except (OSError, ValueError):
+        return []
+    prepared = _prepare_chat_context([chunk for chunk in chunks if scope.matches(chunk)], chunks)
+    sources = []
+    for chunk in prepared:
+        if excerpt := scope_excerpt(chunk, scope):
+            sources.append(ChatSource(
+                part=scope.part, chapter=chunk.get("chapter"), article=scope.article,
+                part_title=chunk.get("part_title"), chapter_title=chunk.get("chapter_title"),
+                article_title=chunk.get("article_title"),
+                clauses=sorted(scope.clauses.intersection(chunk["clauses"])),
+                page_start=chunk.get("page_start"), page_end=chunk.get("page_end"),
+                evidence=[excerpt],
+            ))
+    return sources
+
+
 def chat_endpoint(request: ChatRequest) -> ChatResponse:
-    web_limit = ("UniMate Web không có quyền truy cập hồ sơ của bạn. "
-                 "Bạn có thể mở Trợ lý UniMate trong cổng sinh viên sau khi đăng nhập để xem thông tin cá nhân.")
+    web_limit = (
+        "UniMate Web không có quyền truy cập hồ sơ của bạn. "
+        "Hãy mở Trợ lý UniMate trong cổng sinh viên sau khi đăng nhập để tra cứu dữ liệu cá nhân."
+    )
     if requests_another_student(request.question):
-        return ChatResponse(answer="UniMate chỉ hỗ trợ dữ liệu của tài khoản đang xác thực trong cổng sinh viên.")
-    meaning = interpret(request.question)
-    question = meaning.text
-    last_question = next((item.content for item in reversed(request.history) if item.role == "user"), "")
-    previous = interpret(last_question)
-    previous_scope = policy_scope(previous.text)
-    if meaning.follow_up and not policy_scope(question) and previous_scope and previous_scope.part == "2.6":
-        if re.search(r"\b(?:giam|mien)\b|%", fold(question)):
-            question += " học phí"
-    scope = policy_scope(question)
-    personal_policy = bool((scope and meaning.personal and meaning.intent != "policy") or meaning.intent in {
-        "graduation", "diploma", "improvement", "scholarship", "gpa_projection",
-    })
-    live_intent = bool(meaning.intent and meaning.intent != "policy" and not meaning.policy)
-    if not personal_policy and (
-        DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(question))) or live_intent
-        or (meaning.follow_up and not scope and (previous.personal or previous.intent))
-        or (meaning.personal and meaning.intent != "policy" and re.search(r"\b(?:hoc|diem|lich|gpa|no|hoc phi)\b", fold(question)))
-    ):
-        return ChatResponse(answer=PORTAL_GUIDANCE.get(meaning.intent, web_limit))
-    if meaning.clarification and not personal_policy:
-        return ChatResponse(answer=meaning.clarification)
-    if meaning.clarification and meaning.intent == "improvement":
-        return ChatResponse(answer=meaning.clarification + " " + web_limit)
-    if meaning.intent == "gpa_projection":
-        from app.agent.academic_answer import grade_scale_reference
-        from app.agent.academic_reasoning import GRADE_POINTS
+        return ChatResponse(answer="Bạn chỉ có quyền truy xuất dữ liệu của tài khoản đang xác thực trong cổng sinh viên.")
+    history = [message.model_dump() for message in request.history]
+    if needs_conversational_llm(request.question, history):
+        answer, gen_mode = conversational_llm_reply(request.question, history, portal=False)
+        return ChatResponse(
+            answer=answer,
+            processing=ProcessingInfo(planner_mode="gemini" if gen_mode == "gemini" else "rules", generation_mode=gen_mode),
+        )
 
-        assumed = academic_assumptions(question, ConversationContext())
-        letter = assumed.grade_letter if assumed else None
-        sources = grade_scale_reference(letter) if letter else []
-        note = f" Theo sổ tay, **{letter} = {str(GRADE_POINTS[letter]).replace('.', ',')}/4**." if sources else ""
-        return ChatResponse(answer=web_limit + note + (
-            " Để dự báo GPA, cần tổng điểm có trọng số hiện tại, số tín chỉ tính GPA "
-            "và số tín chỉ cùng điểm giả định của các môn mới. Môn cải thiện thay điểm cũ khi đạt mức cao hơn."
-        ), sources=sources)
-    if meaning.intent == "diploma":
-        from app.agent.academic_answer import diploma_reference
-
-        sources = diploma_reference()
-        if sources:
-            return ChatResponse(
-                answer="Theo sổ tay, trường cấp bằng trong **03 tháng** từ khi bạn đủ điều kiện tốt nghiệp "
-                "và hoàn thành nghĩa vụ với trường. " + web_limit, sources=sources,
-            )
+    question = rewrite(strip_greeting_prefix(request.question) or request.question)
+    if is_personal_record_lookup(question) or DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(question))):
         return ChatResponse(answer=web_limit)
 
-    from app.agent.agentic import public_turn
-    from app.agent.agentic_input import enabled as agentic_enabled
-
-    agentic = agentic_enabled()
-    if agentic and not personal_policy and (answer := public_turn(question)):
-        return answer
+    folded = fold(question)
+    if re.search(r"\b(?:cap bang|nhan bang|thoi han cap bang)\b", folded):
+        sources = _scope_sources(Scope("2.1", 15, frozenset({2})))
+        evidence = fold(" ".join(text for source in sources for text in source.evidence))
+        if sources and re.search(r"\b0?3 thang\b", evidence):
+            return ChatResponse(
+                answer="Theo sổ tay, trường cấp bằng trong **03 tháng** từ khi bạn đủ điều kiện tốt nghiệp "
+                       "và hoàn thành nghĩa vụ với trường. " + (web_limit if has_personal_reference(question) else ""),
+                sources=sources,
+            )
 
     try:
         chunks, vectorizer, document_vectors = get_rag_index()
@@ -186,26 +187,25 @@ def chat_endpoint(request: ChatRequest) -> ChatResponse:
             bm25_index=bm25_index,
             retrieval_mode=retrieval_mode,
             public_only=True,
-            **({"online": False} if agentic else {}),
         )
         if isinstance(result, str):
             return ChatResponse(answer=result)
-        if meaning.intent == "graduation" and result.get("sources"):
-            assumptions = academic_assumptions(question, ConversationContext())
-            if assumptions and assumptions.target_class:
-                from app.agent.academic_answer import graduation_class_reference
-
-                classification = graduation_class_reference()
+        if "tot nghiep" in folded and result.get("sources"):
+            honors_match = re.search(r"\bloai\s+(gioi|xuat sac)\b", folded)
+            if honors_match:
+                classification = _scope_sources(Scope("2.1", 10, frozenset({4})))
                 if classification:
-                    evidence = fold(" ".join(e for source in classification for e in source.evidence))
-                    excellent = assumptions.target_class == "excellent"
+                    evidence = fold(" ".join(text for source in classification for text in source.evidence))
+                    excellent = honors_match[1] == "xuat sac"
                     expected = "3,6 den 4,0" if excellent else "3,2 den can 3,6"
                     if expected in evidence:
                         ranking = "Xuất sắc từ **3,6 đến 4,0/4**." if excellent else "Giỏi từ **3,2 đến dưới 3,6/4**."
                         result["answer"] = f"Sổ tay xếp loại {ranking}\n\n" + result["answer"]
                         result["sources"] += [source.model_dump() for source in classification]
-        if personal_policy:
+        if has_personal_reference(question):
             result["answer"] = web_limit + ("\n\n" + result["answer"] if result.get("sources") else "")
+        elif not result.get("sources") and classify_answer_state(result.get("answer", "")) == AnswerState.NO_RELEVANT_DOCUMENT:
+            result["answer"] = OUT_OF_SCOPE_ANSWER
         return ChatResponse(**result)
     except Exception as exc:
         raise HTTPException(

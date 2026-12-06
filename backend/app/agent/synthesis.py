@@ -51,7 +51,7 @@ QUALIFIERS = (
 GRADE_PAIR = re.compile(r"(?<![\w+])([ABCDF]\+?)\s*(?:được\s+)?(?:quy đổi thành|ứng với|tương ứng|=|:)\s*(\d(?:[,.]\d+)?)")
 
 SYSTEM_PROMPT = """Bạn là UniMate, trợ lý học vụ nói tiếng Việt thân thiện và chuyên nghiệp.
-Viết trực tiếp vào câu hỏi. Dùng đoạn ngắn cho ý đơn, vài đoạn hoặc danh sách khi cần phân biệt lựa chọn.
+Viết trực tiếp vào câu hỏi. Dùng đoạn ngắn cho ý đơn; khi câu hỏi cần liệt kê nhiều đối tượng, điều kiện, trường hợp hoặc các bước, mỗi ý/nhóm độc lập tạo thành một claim rõ ràng, súc tích và có cụm từ khóa in đậm mở đầu (ví dụ: **Người có công với cách mạng:** ...).
 Giải thích mối liên hệ khi có căn cứ. Giữ nguyên điều kiện, ngoại lệ, quan hệ và/hoặc, mốc và mức số.
 Giữ đối tượng áp dụng của từng điều kiện. Với học cải thiện, diễn đạt riêng quyền học lại và quyền học đổi học phần tự chọn.
 Khi xét cảnh báo, dùng cụm “dùng kết quả của cả hai kỳ để tính điểm trung bình”; tránh nói cộng điểm hoặc bắt buộc ghép.
@@ -377,22 +377,126 @@ def _excerpt_text(unit: EvidenceUnit) -> str:
     return pieces[0] + "\n\n" + "\n".join(f"- {HEADING.sub('', piece.lstrip('–+- '))}" for piece in pieces[1:])
 
 
+def _format_list_item(text: str) -> str:
+    """Normalize one unit passage into a clean, single-block list item with optional bold lead-in."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) > 1:
+        head = lines[0].rstrip()
+        sub = "; ".join(re.sub(r"^[-*+–]\s+", "", item).rstrip(" .;") for item in lines[1:])
+        text = f"{head} {sub}." if head.endswith(":") else f"{head}: {sub}."
+    text = re.sub(r"^(?:[a-zđ][.)]|\d{1,2}[.)]|[-*+–])\s+", "", text.strip())
+    if "**" not in text:
+        colon = re.match(r"^([^:\n]{4,90}):\s+(.+)$", text)
+        if colon:
+            text = f"**{colon[1].strip()}:** {colon[2].strip()}"
+    return text
+
+
+def _tuition_tier_table(items: list[tuple[EvidenceUnit, str]]) -> str | None:
+    """Render a clean Markdown table when multiple tuition waiver/reduction tiers appear."""
+    if not items or not all(unit.source.part == "2.6" and unit.source.article == 3 for unit, _ in items):
+        return None
+    tier_rows: list[tuple[str, str]] = []
+    seen_tiers: set[str] = set()
+    for _, raw_text in items:
+        clean = _format_list_item(raw_text)
+        tier = None
+        if re.search(r"\bmiễn\s+100\s*%", clean, re.I):
+            tier = "Miễn 100% học phí"
+        elif re.search(r"\bgiảm\s+70\s*%", clean, re.I):
+            tier = "Giảm 70% học phí"
+        elif re.search(r"\bgiảm\s+50\s*%", clean, re.I):
+            tier = "Giảm 50% học phí"
+        if tier is None:
+            return None
+        seen_tiers.add(tier)
+        body = re.sub(
+            r"^(?:\*\*)?(?:Đối tượng sinh viên được )?(?:miễn|giảm)\s+\d{2,3}\s*%\s*học phí",
+            "",
+            clean,
+            flags=re.I,
+        ).lstrip("*: ").strip()
+        if body:
+            body = body[0].upper() + body[1:]
+        cell = (body or clean).replace("|", "\\|").replace("\n", "; ")
+        tier_rows.append((tier, cell))
+    if len(seen_tiers) < 2:
+        return None
+    table_lines = [
+        "### Các mức miễn, giảm học phí",
+        "",
+        "| Mức hỗ trợ | Đối tượng áp dụng |",
+        "| --- | --- |",
+    ]
+    table_lines.extend(f"| **{tier}** | {cell} |" for tier, cell in tier_rows)
+    return "\n".join(table_lines)
+
+
+def _format_public_blocks(package: PublicEvidence, items: list[tuple[EvidenceUnit, str]]) -> list[str]:
+    """Format multi-item policy/enumeration answers as clean Gemini-style headings, lists, or tables."""
+    if not items:
+        return []
+    if len(items) == 1:
+        unit, text = items[0]
+        if "\n\n- " in text:
+            head, rest = text.split("\n\n", 1)
+            bullets = "\n".join(
+                f"- {_format_list_item(line)}"
+                for line in rest.splitlines()
+                if line.strip()
+            )
+            title = head.strip().rstrip(":")
+            if len(title) <= 120 and not title.endswith("."):
+                return [f"### {title}", bullets]
+            return [head.strip(), bullets]
+        return [text]
+
+    if table := _tuition_tier_table(items):
+        return [table]
+
+    heading = None
+    body_items = [text for _, text in items]
+    first = body_items[0]
+    if "\n\n" in first:
+        lead, rest = first.split("\n\n", 1)
+        lead_clean = lead.strip()
+        if lead_clean:
+            heading = f"### {lead_clean}" if len(lead_clean) <= 110 and not lead_clean.endswith((":", ".")) else lead_clean
+            body_items[0] = rest.strip()
+    if heading is None:
+        titles = {unit.source.article_title or unit.source.part_title for unit, _ in items if unit.source.article_title or unit.source.part_title}
+        if len(titles) == 1:
+            heading = f"### {next(iter(titles))}"
+
+    formatted_items = [_format_list_item(item) for item in body_items if item.strip()]
+    intro = None
+    if len(formatted_items) >= 3 and formatted_items[0].endswith(":") and "**" not in formatted_items[0]:
+        intro = f"**{formatted_items.pop(0)}**"
+    ordered = (
+        package.intent == AnswerIntent.PROCEDURE
+        or (len(formatted_items) >= 4 and all(unit.source.part == "2.6" and unit.source.article == 3 for unit, _ in items))
+    )
+    list_block = "\n".join(
+        f"{index}. {item}" if ordered else f"- {item}"
+        for index, item in enumerate(formatted_items, 1)
+    )
+    return [block for block in (heading, intro, list_block) if block]
+
+
 def _render_public(package: PublicEvidence, replacements: dict[int, list[Claim]], *, partial: bool = False) -> dict:
     rows = []
-    paragraphs = []
-    fallback_used = False
+    rendered_items: list[tuple[EvidenceUnit, str]] = []
     for unit in package.units:
         claims = replacements.get(unit.key, [])
         if claims and (not unit.required or _complete(unit, claims)):
-            paragraphs.append(" ".join(_clean_claim(claim.text) for claim in claims))
+            text = " ".join(_clean_claim(claim.text) for claim in claims)
+            rendered_items.append((unit, text))
             rows.extend((unit, _clean_claim(claim.text), _source_quote(claim.quote, unit)) for claim in claims)
         elif unit.required or not replacements:
             passage = _excerpt_text(unit)
-            paragraphs.append(passage)
+            rendered_items.append((unit, passage))
             rows.append((unit, _plain(passage), unit.text))
-            fallback_used = True
-    if fallback_used and len(paragraphs) > 2 and all("\n" not in paragraph for paragraph in paragraphs):
-        paragraphs = ["\n".join(f"- {paragraph}" for paragraph in paragraphs)]
+    paragraphs = _format_public_blocks(package, rendered_items)
     limitation = list(package.missing)
     if partial and not limitation:
         limitation.append("Mình chỉ có thể xác nhận phần trên từ các đoạn sổ tay tìm được.")

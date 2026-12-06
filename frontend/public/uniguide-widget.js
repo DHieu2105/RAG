@@ -14,6 +14,7 @@ const SOURCE_DATE = new Intl.DateTimeFormat("vi-VN", {
 const CONTEXT_TOOLS = new Set([
   "get_student_profile", "get_student_grades", "get_student_schedule", "get_exam_schedule",
   "get_tuition", "get_training_score", "get_curriculum", "get_graduation_status", "get_announcements",
+  "get_student_awards", "get_student_warnings", "get_student_decisions", "get_student_certificates", "get_student_registration",
 ]);
 const CONTEXT_TOPICS = new Set([
   "học bổng khuyến khích học tập", "điều kiện tốt nghiệp và xếp loại tốt nghiệp",
@@ -21,6 +22,14 @@ const CONTEXT_TOPICS = new Set([
   "cảnh báo kết quả học tập",
   "quy định miễn giảm học phí", "quy định học lại và học cải thiện",
 ]);
+const LOOKUP_FILTER_FIELDS = new Set(["category", "status", "attempt_type", "progress", "kind", "plan"]);
+const LOOKUP_FILTER_VALUES = new Set([
+  "academic", "school", "student", "academic|school", "academic|student", "school|student", "academic|school|student",
+  "first", "retake", "improvement", "passed", "failed", "in_progress", "not_registered", "required", "elective",
+  "major", "orientation", "preference", "hoc bong", "da khac phuc", "chua khac phuc", "da xac thuc",
+  "chua xac thuc", "da xac minh", "chua xac minh", "da chi tra", "het hieu luc", "con hieu luc",
+]);
+const LOOKUP_VIEWS = new Set(["records", "options", "standards", "semesters", "missing_required"]);
 
 const CONTEXT_INTENTS = new Set([
   "term_courses", "term_grades", "course_review", "grade_analysis", "grade_summary",
@@ -45,53 +54,43 @@ function safeContext(value) {
     schedule_date: typeof value.schedule_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.schedule_date)
       ? value.schedule_date : null,
   };
-  if (typeof value.week_start === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.week_start)) {
-    context.week_start = value.week_start;
+  const comparison = value.comparison;
+  if (comparison && ["terms", "years"].includes(comparison.kind) &&
+      Array.isArray(comparison.periods) && comparison.periods.length <= 8 &&
+      comparison.periods.every((p) => typeof p === "string" && /^(?:[1-9]|[1-3][0-9]|40|current|previous)$/.test(p)) &&
+      Array.isArray(comparison.metrics) && comparison.metrics.length >= 1 && comparison.metrics.length <= 3 &&
+      comparison.metrics.every((m) => ["gpa", "training", "tuition"].includes(m)) &&
+      (comparison.academic_year == null || /^(?:19|20)\d{2}-(?:19|20)\d{2}$/.test(comparison.academic_year))) {
+    context.comparison = {
+      kind: comparison.kind, periods: comparison.periods, metrics: comparison.metrics,
+      academic_year: comparison.academic_year ?? null,
+    };
   }
-  if (CONTEXT_INTENTS.has(value.intent)) context.intent = value.intent;
-  if (boundedInteger(value.term, 40)) context.term = value.term;
-  if (TERM_REFERENCES.has(value.term_reference)) context.term_reference = value.term_reference;
-  if (Array.isArray(value.academic_years)) {
-    context.academic_years = value.academic_years.filter(year => boundedInteger(year, 20)).slice(0, 5);
-  }
-  if (typeof value.academic_year === "string" && /^\d{4}-\d{4}$/.test(value.academic_year)) {
-    context.academic_year = value.academic_year;
-  }
-  if (value.semester_in_year === 1 || value.semester_in_year === 2) {
-    context.semester_in_year = value.semester_in_year;
-  }
-  if (["current", "previous"].includes(value.academic_year_reference)) {
-    context.academic_year_reference = value.academic_year_reference;
-  }
-  if (value.analysis && typeof value.analysis === "object") {
-    const {subject, operation, measure, attempt_filter, order, improvement_limit, limit_requested, priority} = value.analysis;
-    if (["gpa", "course_groups", "score_change"].includes(subject) &&
-        ["lookup", "compare", "rank", "plan"].includes(operation)) {
-      context.analysis = {subject, operation};
-      if (["semester", "year", "cumulative", "area", "curriculum_kind", "score_gain"].includes(measure)) context.analysis.measure = measure;
-      if (["prior_failure", "any_repeat"].includes(attempt_filter)) context.analysis.attempt_filter = attempt_filter;
-      if (["highest", "lowest"].includes(order)) context.analysis.order = order;
-      if (improvement_limit === 0 || boundedInteger(improvement_limit, 10)) context.analysis.improvement_limit = improvement_limit;
-      if (limit_requested === true) context.analysis.limit_requested = true;
-      if (priority === "graduation_progress") context.analysis.priority = priority;
-    }
-  }
-  if (typeof value.course_code === "string" && /^[A-Z]{2,8}-?\d{2,6}[A-Z]?$/.test(value.course_code)) {
-    context.course_code = value.course_code;
-  }
-  if (Array.isArray(value.sources)) {
-    context.sources = value.sources.filter(source => CONTEXT_SOURCES.has(source)).slice(0, 4);
-  }
-  if (value.assumptions && typeof value.assumptions === "object") {
-    const { new_credits, grade_letter, target_class, target_gpa, failure_count, goal } = value.assumptions;
-    const assumptions = {};
-    if (boundedInteger(new_credits, 180)) assumptions.new_credits = new_credits;
-    if (GRADE_LETTERS.has(grade_letter)) assumptions.grade_letter = grade_letter;
-    if (target_class === "good" || target_class === "excellent") assumptions.target_class = target_class;
-    if (Number.isFinite(target_gpa) && target_gpa >= 0 && target_gpa <= 4) assumptions.target_gpa = target_gpa;
-    if (boundedInteger(failure_count, 20)) assumptions.failure_count = failure_count;
-    if (goal === "on_time" || goal === "gpa") assumptions.goal = goal;
-    if (Object.keys(assumptions).length) context.assumptions = assumptions;
+  const lookup = value.lookup;
+  const validLookupDate = (candidate) => candidate == null ||
+    (typeof candidate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(candidate) &&
+      Number.isFinite(Date.parse(candidate)) && new Date(candidate).toISOString().slice(0, 10) === candidate);
+  if (lookup && typeof lookup === "object" && CONTEXT_TOOLS.has(lookup.tool) &&
+      context.tools.includes(lookup.tool) &&
+      (lookup.term == null || (Number.isInteger(lookup.term) && lookup.term >= 1 && lookup.term <= 40)) &&
+      validLookupDate(lookup.date_from) && validLookupDate(lookup.date_to) &&
+      (lookup.date_from == null || lookup.date_to == null || lookup.date_from <= lookup.date_to) &&
+      (lookup.weekday == null || (Number.isInteger(lookup.weekday) && lookup.weekday >= 0 && lookup.weekday <= 6)) &&
+      (lookup.daypart == null || ["sang", "chieu", "toi"].includes(lookup.daypart)) &&
+      (lookup.course_code == null || (typeof lookup.course_code === "string" && /^[A-Z]{1,8}[0-9]{1,8}$/.test(lookup.course_code)))) {
+    const filters = lookup.filters ?? [];
+    const validFilters = Array.isArray(filters) && filters.length <= 8 && filters.every((filter) =>
+      filter && LOOKUP_FILTER_FIELDS.has(filter.field) && ["eq", "contains", "oneof"].includes(filter.op) &&
+      LOOKUP_FILTER_VALUES.has(filter.value));
+    context.lookup = {
+      tool: lookup.tool, term: lookup.term ?? null, date_from: lookup.date_from ?? null,
+      date_to: lookup.date_to ?? null, course_code: lookup.course_code ?? null,
+      filters: validFilters ? filters.map(({ field, op, value }) => ({ field, op, value })) : [],
+      history: lookup.history === true, view: LOOKUP_VIEWS.has(lookup.view) ? lookup.view : "records",
+      weekday: lookup.weekday ?? null, daypart: lookup.daypart ?? null,
+      requires_repeat: lookup.requires_repeat === true || !validFilters ||
+        (lookup.view != null && !LOOKUP_VIEWS.has(lookup.view)),
+    };
   }
   return context;
 }
@@ -434,30 +433,12 @@ class UniGuideChat extends HTMLElement {
       if (table.truncated) article.append(element("p", "Bảng đã được rút gọn."));
     }
     article.append(sourceDetails(data));
-    if (navigator.clipboard?.writeText) {
-      const copy = element("button", "Sao chép", { type: "button" });
-      copy.addEventListener("click", () => copyResult(data, copy));
-      article.append(copy);
-    }
-    const labels = {
-      gemini: "Định tuyến Gemini · Nguồn xử lý tại server",
-      offline: "Chế độ offline",
-      fallback: data.fallback_reason === "rate_limit"
+    if (data.mode === "fallback") {
+      const message = data.fallback_reason === "rate_limit"
         ? "Gemini đang giới hạn lượt gọi · Đã dùng chế độ dự phòng"
-        : "Gemini không khả dụng · Đã dùng chế độ dự phòng",
-    };
-    const processing = data.processing;
-    const generation = processing?.generation_mode;
-    const status = generation === "fallback"
-      ? (processing.generation_fallback_reason === "rate_limit"
-        ? "Gemini đang giới hạn lượt gọi. Đã dùng câu trả lời dự phòng."
-        : "Đã dùng câu trả lời dự phòng dựa trên nguồn có thể xác minh.")
-      : generation === "gemini" ? (data.live_sources?.length
-        ? "Gemini phân tích dữ liệu học vụ demo đã xác minh."
-        : "Gemini tổng hợp từ sổ tay sinh viên.")
-      : data.mode === "fallback" ? labels.fallback
-      : !processing && Object.hasOwn(labels, data.mode) ? labels[data.mode] : "";
-    if (status) article.append(element("p", status, { class: "status" }));
+        : "Gemini không khả dụng · Đã dùng chế độ dự phòng";
+      article.append(element("p", message, { class: "status" }));
+    }
     this.#log.append(article);
     this.#scrollLog();
   }

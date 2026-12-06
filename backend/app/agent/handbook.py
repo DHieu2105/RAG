@@ -2,10 +2,14 @@
 
 import os
 
+from app.agent.conversation import OUT_OF_SCOPE_ANSWER, strip_greeting_prefix
 from app.deadline import deadline_scope, phase_deadline
+from app.rag.from_scratch.grounding import context_is_relevant
+from app.rag.from_scratch.policy_sections import guide_context, policy_answer, policy_scopes
 from app.rag.from_scratch.pipeline import (
     HYBRID_RETRIEVAL_MODE,
     NO_RELEVANT_DOCUMENT_ANSWER,
+    _select_sources,
     answer_from_chat_context,
     prepare_answer_context,
     retrieve_for_chat,
@@ -15,24 +19,67 @@ from app.schemas.chat import ChatResponse, ProcessingInfo
 
 
 def search_student_handbook(question: str) -> list[dict]:
+    cleaned = strip_greeting_prefix(question)
     chunks, vectorizer, vectors = get_rag_index()
     mode = get_retrieval_mode()
     results = retrieve_for_chat(
-        question, chunks, vectorizer, vectors, retrieval_mode=mode,
+        cleaned, chunks, vectorizer, vectors, retrieval_mode=mode,
         bm25_index=get_bm25_index() if mode == HYBRID_RETRIEVAL_MODE else None,
+        validate_relevance=True,
     )
     if any(not item.get("_context_complete", True) for item in results):
         return []
-    return prepare_answer_context(question, results, chunks)
+    context = prepare_answer_context(cleaned, results, chunks)
+    if context and not guide_context(cleaned, chunks) and not policy_scopes(cleaned):
+        if not context_is_relevant(analyze_query(cleaned), context, known_terms=vectorizer.vocabulary.keys()):
+            return []
+    return context
 
 
 def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None = None,
                     permit_online: bool = True) -> ChatResponse:
     if not chunks:
-        return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER,
+        return ChatResponse(answer=OUT_OF_SCOPE_ANSWER,
                             processing=ProcessingInfo(failure_stage="retrieval"))
-    with deadline_scope(phase_deadline(14.0) if deadline is None else deadline):
-        return ChatResponse(**answer_from_chat_context(
-            question, chunks, public_only=True,
-            online=permit_online and os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1",
-        ))
+    grounded_policy = policy_answer(question, chunks)
+    if grounded_policy and not (permit_online and os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1"):
+        return ChatResponse(**grounded_policy, processing=ProcessingInfo(generation_mode="local"))
+    if permit_online and os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1":
+        try:
+            with deadline_scope(phase_deadline(14.0) if deadline is None else deadline):
+                generated = ChatResponse(**answer_from_chat_context(
+                    question, chunks, public_only=True, online=True,
+                ))
+            if generated.sources:
+                return generated
+            if generated.answer == NO_RELEVANT_DOCUMENT_ANSWER:
+                return ChatResponse(answer=OUT_OF_SCOPE_ANSWER,
+                                    processing=ProcessingInfo(failure_stage="retrieval"))
+        except (RuntimeError, ValueError):
+            pass
+
+    # Offline demo excerpts keep the original evidence and source metadata.
+    if grounded_policy:
+        return ChatResponse(**grounded_policy, processing=ProcessingInfo(generation_mode="local"))
+    analysis = analyze_query(question)
+    relevant = [chunk for chunk in chunks if context_is_relevant(analysis, [chunk])]
+    excerpts = []
+    selected = []
+    for chunk in relevant[:4]:
+        sources = _select_sources([chunk])
+        if not sources:
+            continue
+        source = sources[0]
+        article = f"Điều {source['article']}" if source["article"] is not None else "Sổ tay sinh viên"
+        page = f", trang {source['page_start']}" if source.get("page_start") is not None else ""
+        excerpt = " ".join(chunk["text"].split())
+        excerpts.append(f"- {excerpt} *({article}{page})*")
+        selected += sources
+    if not selected:
+        return ChatResponse(answer=OUT_OF_SCOPE_ANSWER,
+                            processing=ProcessingInfo(failure_stage="retrieval"))
+    return ChatResponse(
+        answer="**Trích đoạn sổ tay**\n\n" + "\n\n".join(excerpts),
+        sources=selected,
+        processing=ProcessingInfo(generation_mode="local"),
+    )

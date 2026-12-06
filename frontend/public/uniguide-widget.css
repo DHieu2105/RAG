@@ -94,9 +94,10 @@ header strong { flex: 1; font-size: 16px; }
 .error { background: #fff7ed; color: #9a3412; }
 .message :first-child { margin-top: 0; }
 .message :last-child { margin-bottom: 0; }
-.message h3 { font-size: 14px; margin-bottom: 5px; }
+.message h3 { font-size: 14.5px; margin: 4px 0 8px; }
 .message p, .message ul, .message ol { margin: 6px 0; }
-.message :is(ul, ol) { padding-left: 19px; }
+.message :is(ul, ol) { padding-left: 20px; }
+.message li { margin: 5px 0; line-height: 1.55; }
 .message blockquote { margin-inline: 0; padding-left: 10px; border-left: 3px solid #93c5fd; }
 .message pre { overflow: auto; background: var(--widget-inset); padding: 6px; }
 .message a { color: var(--widget-link); }

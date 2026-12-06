@@ -33,6 +33,11 @@ RESOURCES = {
     LiveTool.CURRICULUM: PortalResource("curriculum", "curriculum:read", "Chương trình đào tạo"),
     LiveTool.GRADUATION: PortalResource("graduation", "graduation:read", "Tiến độ tốt nghiệp"),
     LiveTool.ANNOUNCEMENTS: PortalResource("announcements", "announcements:read", "Thông báo"),
+    LiveTool.AWARDS: PortalResource("awards", "awards:read", "Học bổng đã nhận"),
+    LiveTool.WARNINGS: PortalResource("warnings", "warnings:read", "Lịch sử cảnh báo học tập"),
+    LiveTool.DECISIONS: PortalResource("decisions", "decisions:read", "Quyết định sinh viên"),
+    LiveTool.CERTIFICATES: PortalResource("certificates", "certificates:read", "Chứng chỉ"),
+    LiveTool.REGISTRATION: PortalResource("registration", "registration:read", "Đăng ký và nguyện vọng"),
 }
 
 

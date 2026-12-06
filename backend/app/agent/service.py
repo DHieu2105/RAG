@@ -2,24 +2,27 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Iterator
-from dataclasses import replace
 import re
 
-from app.agent.academic_answer import HONORS, compose_academic_answer
-from app.agent.analysis import analyze
-from app.agent.agentic import AgentFailure, portal_turn
-from app.agent.agentic_input import enabled as agentic_enabled, request_package
-from app.agent.fixture_model import refine_fixture_plan, synthesize_analysis, synthesize_fixture
+from app.agent.conversation import (
+    conversational_llm_reply,
+    get_conversation_history,
+    needs_conversational_llm,
+    record_conversation_turn,
+    strip_greeting_prefix,
+)
 from app.agent.handbook import answer_handbook, search_student_handbook
-from app.agent.live_data import LiveResult, read_live, reproject_live
+from app.agent.academic_analysis import SCENARIO_POLICY_QUERY, analyze
+from app.agent.data_lookup import execute_lookup
+from app.agent.live_data import LiveResult, read_live
 from app.agent.page_context import answer_visible, visible_grade_cells
 from app.agent.routing import Plan, fold, plan_question, requests_another_student
 from app.agent.student_api import StudentAPI
-from app.agent.understanding import analysis_request, interpret
-from app.agent.synthesis import LocalEvidence, render_local
+from app.agent.understanding import rewrite
 from app.deadline import phase_deadline
 from app.rag.from_scratch.llm import configured_model
 from app.rag.from_scratch.policy_sections import policy_scope
+from app.rag.from_scratch.query_understanding import is_personal_record_lookup
 from app.schemas.agent import AgentRequest, AgentResponse, ConversationContext, HandbookTopic, LiveTool, PageSource
 from app.schemas.chat import ChatResponse, ProcessingInfo
 
@@ -59,15 +62,19 @@ def _recommend(
                 "trong các môn sắp thi có điểm đối chiếu. Dành thêm thời gian cho các môn thi gần nhất."
             )
     if grades and grades.grades_by_code and "cai thien" in normalized:
+        if not handbook.sources or grades.source.status != "ok":
+            return "### Nhận định\n\nChưa đủ dữ liệu hoặc căn cứ sổ tay để đề xuất học lại hoặc học cải thiện."
         pending = [grade for grade in grades.grades_by_code.values() if not grade.passed]
-        eligible = [grade for grade in grades.grades_by_code.values() if grade.passed and 4 <= grade.score < 7]
+        passed = [grade for grade in grades.grades_by_code.values() if grade.passed]
         lines = []
         if pending:
             retry = min(pending, key=lambda grade: (grade.score, grade.code))
             lines.append(f"Ưu tiên **{_course_label(retry.course)}** để xử lý học phần chưa đạt; đây là học lại.")
-        if eligible:
-            candidate = min(eligible, key=lambda grade: (grade.score, grade.code))
-            lines.append(f"Có thể xem xét cải thiện **{_course_label(candidate.course)}**, môn đã đạt có điểm thấp trong nhóm D đến C+.")
+        if passed:
+            candidate = min(passed, key=lambda grade: (grade.score, grade.code))
+            lines.append(f"Trong các môn đã đạt, **{_course_label(candidate.course)}** có điểm thấp nhất "
+                         f"(**{candidate.score:g}/10**). Cần đối chiếu điều kiện học cải thiện trong sổ tay "
+                         "và lịch mở lớp trước khi đăng ký.")
         return "### Gợi ý học lại và cải thiện\n\n" + " ".join(
             lines or ["Dữ liệu hiện tại chưa ghi nhận học phần phù hợp để đề xuất."]
         )
@@ -75,6 +82,8 @@ def _recommend(
         return ""
     if not handbook.sources or any(item.source.status != "ok" for item in live):
         return "### Nhận định\n\nChưa đủ dữ liệu hoặc căn cứ sổ tay để kết luận cho trường hợp này."
+    # Eligibility advice is rendered from validated facts. Free-form model
+    # text (including a conclusion without digits) is not evidence of approval.
     if plan.topic == HandbookTopic.SCHOLARSHIP:
         if plan.term:
             return ("### Nhận định\n\nĐối chiếu GPA và rèn luyện của đúng kỳ xét. "
@@ -148,25 +157,58 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
 def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool = True,
                  cached: dict[LiveTool, LiveResult] | None = None) -> Iterator[dict | AgentResponse]:
     previous = request.context or ConversationContext()
+    raw_question = request.question
+    conversation_id = str(request.conversation_id)
+    history = get_conversation_history(conversation_id, [m.model_dump() for m in request.history])
+
+    def _finish(response: AgentResponse) -> AgentResponse:
+        record_conversation_turn(conversation_id, raw_question, response.answer)
+        return response
+
+    if needs_conversational_llm(raw_question, history):
+        answer, gen_mode = conversational_llm_reply(raw_question, history, portal=True)
+        yield _finish(AgentResponse(
+            conversation_id=request.conversation_id, context=previous, query_type="knowledge",
+            status="ok", answer=answer, mode="gemini" if gen_mode == "gemini" else "offline",
+            processing=ProcessingInfo(
+                planner_mode="gemini" if gen_mode == "gemini" else "rules",
+                generation_mode=gen_mode,
+                model=configured_model() if gen_mode == "gemini" else None,
+            ),
+        ))
+        return
+    cleaned = strip_greeting_prefix(raw_question)
+    if cleaned and cleaned != raw_question:
+        request = request.model_copy(update={"question": cleaned})
     if requests_another_student(request.question):
-        yield AgentResponse(
+        yield _finish(AgentResponse(
             conversation_id=request.conversation_id, context=previous, query_type="live", status="forbidden",
             answer="Bạn chỉ có quyền truy xuất dữ liệu của tài khoản đang xác thực.",
-        )
+        ))
         return
     yield {"type": "status", "stage": "routing"}
     page = request.page_context
-    plan = plan_question(request.question, previous, page) if permit_online else plan_question(request.question, previous, page, permit_model=False)
-    if permit_online:
-        plan = refine_fixture_plan(plan, api)
-    elif LiveTool.GRADES in plan.tools and policy_scope(plan.query) == HONORS:
-        plan = replace(plan, tools=tuple(dict.fromkeys((*plan.tools, LiveTool.CURRICULUM)))[:4], handbook=True,
-                       topic=HandbookTopic.GRADUATION)
-    if plan.clarification:
-        yield AgentResponse(
+    plan = plan_question(request.question, previous, page)
+    if plan.conversational:
+        answer, gen_mode = conversational_llm_reply(raw_question, history, portal=True)
+        yield _finish(AgentResponse(
             conversation_id=request.conversation_id, context=previous, query_type="knowledge",
-            status="insufficient_data", answer=plan.clarification, processing=ProcessingInfo(),
-        )
+            status="ok", answer=answer, mode="gemini" if gen_mode == "gemini" else "offline",
+            processing=ProcessingInfo(
+                planner_mode="gemini",
+                generation_mode=gen_mode,
+                model=configured_model() if gen_mode == "gemini" else None,
+            ),
+        ))
+        return
+    if plan.lookup_error:
+        yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
+                                    answer=plan.lookup_error, context=ConversationContext()))
+        return
+    if not plan.tools and not plan.page and not policy_scope(request.question) and is_personal_record_lookup(request.question):
+        yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
+                                    answer="Mình chưa xác định đủ mục dữ liệu hoặc điều kiện bạn muốn tra cứu. Hãy nêu trường thông tin, mã môn, học kỳ hoặc khoảng ngày; dữ liệu cá nhân cần được đọc từ cổng của phiên hiện tại.",
+                                    context=ConversationContext()))
         return
     yield {"type": "status", "stage": "retrieving", "groups": list(plan.tools), "handbook": plan.handbook,
            "page": plan.page, "mode": plan.mode, "fallback_reason": plan.fallback_reason, "focus": plan.focus}
@@ -176,84 +218,52 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
             return reproject_live(cached[tool], plan) if cached and tool in cached else read_live(api, tool, plan)
 
         with ThreadPoolExecutor(max_workers=len(plan.tools)) as pool:
-            live = list(pool.map(get, plan.tools))
-    if plan.analysis:
+            live = list(pool.map(lambda tool: read_live(api, tool, plan), plan.tools))
+    if plan.lookups:
         yield {"type": "status", "stage": "analyzing"}
-        result = analyze(plan, live)
-        answer, processing = (synthesize_analysis(plan, result, live, api) if permit_online else
-                              (result.text, ProcessingInfo(generation_mode="local")))
+        outcomes = [execute_lookup(query, live, plan.term) for query in plan.lookups]
+        base = _status(plan, live, ChatResponse(answer=""))
+        if base == "ok":
+            statuses = [o.status for o in outcomes]
+            status = "ok" if all(s == "ok" for s in statuses) else "insufficient_data" if all(s == "insufficient_data" for s in statuses) else "partial"
+        else:
+            status = base
+        answers = [o.answer for o in outcomes]
+        answers.extend(f"{item.source.label}: {ISSUES[item.source.status]}" for item in live if item.source.status != "ok")
         context = plan.context()
-        if result.term and 1 <= result.term <= 40:
-            context.term = result.term
-        context.sources = ["portal", *(["handbook"] if result.sources else []),
-                           *(["calculation"] if result.calculated else [])]
-        yield AgentResponse(
-            conversation_id=request.conversation_id, query_type=plan.query_type,
-            status=_status(plan, live, ChatResponse(answer=answer, sources=result.sources)),
-            answer=answer, sources=result.sources, live_sources=[item.source for item in live],
-            context=context, mode=plan.mode, fallback_reason=plan.fallback_reason, processing=processing,
-        )
+        if len(outcomes) == 1 and outcomes[0].context:
+            context.lookup = outcomes[0].context
+        yield _finish(AgentResponse(
+            conversation_id=request.conversation_id, query_type=plan.query_type, status=status,
+            answer="\n\n".join(answers), live_sources=[item.source for item in live],
+            tables=[t for o in outcomes for t in o.tables], context=context,
+            mode=plan.mode, fallback_reason=plan.fallback_reason,
+            page_source=PageSource(**page.model_dump(exclude={"tables", "text", "filters"})) if plan.page and page else None,
+        ))
         return
-    if live:
-        try:
-            academic = compose_academic_answer(plan, live)
-        except OSError:
-            academic = None
-        if academic is not None:
-            yield {"type": "status", "stage": "analyzing"}
-            context = plan.context()
-            context.term = academic.term or context.term
-            if academic.course_code and re.fullmatch(r"[A-Z]{2,8}-?\d{2,6}[A-Z]?", academic.course_code):
-                context.course_code = academic.course_code
-            context.sources = ["portal", *(["handbook"] if academic.sources else []),
-                               *(["calculation"] if academic.calculated else [])]
-            evidence = LocalEvidence(
-                question=request.question, intent=plan.intent or "academic",
-                references=tuple(str(value) for value in (context.term, context.academic_year, context.course_code)
-                                 if value is not None),
-                policy=tuple(academic.sources),
-                verified_facts=() if academic.calculated else (academic.text,),
-                calculations=(academic.text,) if academic.calculated else (),
-                assumptions=academic.assumptions, missing=academic.missing, next_steps=academic.next_steps,
-                live_sources=tuple((item.source.tool, item.source.status) for item in live),
-                metrics=academic.metrics,
-            )
-            answer = render_local(evidence)
-            paragraph, processing = (synthesize_fixture(plan, academic, live, api) if permit_online else
-                                     ("", ProcessingInfo(generation_mode="local")))
-            if paragraph:
-                answer = f"{paragraph}\n\n{answer}"
-            yield AgentResponse(
-                conversation_id=request.conversation_id, query_type=plan.query_type,
-                status=_status(plan, live, ChatResponse(answer=academic.text, sources=academic.sources)),
-                answer=answer, sources=academic.sources,
-                live_sources=[item.source for item in live], context=context,
-                mode=plan.mode, fallback_reason=plan.fallback_reason,
-                processing=processing,
-            )
-            return
-    policy_question = plan.query
-    if plan.intent == "gpa_projection":
-        policy_question = "Theo Điều 10, điểm chữ được quy đổi sang thang điểm 4 như thế nào?"
-    elif plan.intent == "diploma":
-        policy_question = "Điều 15 khoản 2 thời hạn cấp bằng tốt nghiệp sau khi đủ điều kiện và hoàn thành nghĩa vụ"
+    policy_question = rewrite(request.question)
+    if plan.analysis and plan.analysis.operation in ("scenario", "project_credits"):
+        policy_question = SCENARIO_POLICY_QUERY
     if plan.topic and policy_scope(policy_question) is None and (plan.tools or plan.follow_up):
         hint = "học phí" if plan.topic == HandbookTopic.TUITION_POLICY else plan.topic.value
         policy_question = f"{request.question} — {hint}"
     handbook_deadline = phase_deadline(14.0)
+    handbook_error = False
     try:
         chunks = search_student_handbook(policy_question) if plan.handbook else []
-    except (OSError, ValueError, RuntimeError):
-        chunks = []
+    except (OSError, RuntimeError, ValueError):
+        # Keep successfully retrieved student facts when the knowledge source
+        # is unavailable; never present an outage as absence of a regulation.
+        chunks, handbook_error = [], True
     yield {"type": "status", "stage": "analyzing"}
     handbook = (
         answer_handbook(policy_question, chunks, deadline=handbook_deadline,
                         permit_online=permit_online and not (plan.tools or plan.page))
         if plan.handbook else ChatResponse(answer="")
     )
-    if plan.topic == HandbookTopic.GRADUATION and re.search(
-        r"\b(?:xep (?:loai|hang)|tot nghiep loai)\b", fold(plan.query)
-    ) and any(
+    if handbook_error:
+        handbook = ChatResponse(answer="Không thể tra cứu sổ tay lúc này. Chưa có căn cứ quy định để kết luận.")
+    if plan.topic == HandbookTopic.GRADUATION and any(
         source.part == "2.1" and source.article == 15 and 3 in source.clauses for source in handbook.sources
     ):
         classification_question = "Quy định xếp loại học lực theo điểm trung bình tích lũy như thế nào?"
@@ -264,6 +274,38 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
         if classification.sources:
             handbook.answer += f"\n\n{classification.answer}"
             handbook.sources.extend(classification.sources)
+    if plan.analysis:
+        outcome = analyze(plan.analysis, live, chunks, plan.term)
+        base_status = _status(plan, live, handbook)
+        status = outcome.status if base_status == "ok" else base_status
+        if handbook_error and not any(item.source.status == "ok" for item in live):
+            status = "unavailable"
+        issues = [f"{item.source.label}: {ISSUES[item.source.status]}" for item in live if item.source.status != "ok"]
+        answer = outcome.answer
+        if handbook_error and plan.analysis.operation == "scenario":
+            answer += "\n\n" + handbook.answer
+        if plan.analysis.operation in ("scenario", "project_credits") and handbook.sources:
+            answer += "\n\nCăn cứ: Phần 2.1, Điều 9 khoản 4–5 và Điều 10 khoản 1; xem trích dẫn sổ tay kèm theo."
+        elif plan.handbook and plan.analysis.operation == "compare":
+            answer += "\n\n" + handbook.answer + "\n\nPhần so sánh trên chưa xác nhận bạn đủ điều kiện; cần đối chiếu đầy đủ dữ kiện của đúng kỳ xét và các điều kiện chung."
+        if issues:
+            answer += "\n\n" + "\n".join(issues)
+        context = plan.context()
+        if outcome.comparison:
+            context.comparison = outcome.comparison
+        processing = handbook.processing or ProcessingInfo(generation_mode="local")
+        if plan.mode != "offline":
+            processing.planner_mode = plan.mode
+            processing.model = processing.model or configured_model()
+            processing.planner_fallback_reason = plan.fallback_reason
+        yield _finish(AgentResponse(
+            conversation_id=request.conversation_id, query_type=plan.query_type, status=status,
+            answer=answer, sources=handbook.sources, live_sources=[item.source for item in live],
+            tables=outcome.tables, context=context, processing=processing,
+            mode=plan.mode, fallback_reason=plan.fallback_reason,
+            page_source=PageSource(**page.model_dump(exclude={"tables", "text", "filters"})) if plan.page and page else None,
+        ))
+        return
     sections = []
     page_source = None
     page_tables = []
@@ -306,21 +348,14 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
         processing.planner_fallback_reason = plan.fallback_reason
     if live and processing.generation_mode == "none":
         processing.generation_mode = "local"
-    context = plan.context()
-    selected_term = next((item.selected_term for item in live if item.selected_term is not None), None)
-    if selected_term is not None and 1 <= selected_term <= 40:
-        context.term = selected_term
-    if not context.course_code:
-        context.course_code = next((item.referenced_course for item in live
-                                    if item.referenced_course and re.fullmatch(
-                                        r"[A-Z]{2,8}-?\d{2,6}[A-Z]?", item.referenced_course
-                                    )), None)
-    yield AgentResponse(
+    yield _finish(AgentResponse(
         conversation_id=request.conversation_id,
-        query_type=plan.query_type, status=_status(plan, live, handbook, has_page),
+        query_type=plan.query_type,
+        status=("unavailable" if handbook_error and not has_page and not any(item.source.status == "ok" for item in live)
+                else _status(plan, live, handbook, has_page)),
         answer="\n\n".join(sections), sources=handbook.sources,
         live_sources=[item.source for item in live],
         tables=[item.table for item in live if item.table is not None],
-        context=context, processing=processing,
+        context=plan.context(), processing=processing,
         mode=plan.mode, fallback_reason=plan.fallback_reason, page_source=page_source, page_tables=page_tables,
-    )
+    ))

@@ -97,6 +97,66 @@ test("renders Markdown tables and treats HTML and unsafe links as text", () => {
   assert.equal(nodes.find(({ tag }) => tag === "strong").textContent, "8.9");
 });
 
+test("shows live source provenance without exposing routing details on successful replies", async (t) => {
+  storage.clear();
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ type: "result", data: {
+    answer: "Ngày 08/12/2026 bạn có hai buổi học.", mode: "gemini",
+    live_sources: [{ tool: "get_student_schedule", label: "Lịch học", status: "ok",
+      retrieved_at: "2026-12-06T03:00:00Z" }],
+  } }), { headers: { "Content-Type": "application/x-ndjson" } }));
+  const widget = await connect("source-session");
+  get(widget, "textarea").value = "Ngày kia tôi học gì?";
+  get(widget, "form").onsubmit(new Event("submit"));
+  await setImmediate();
+  const nodes = descendants(widget.shadowRoot);
+  assert.equal(get(widget, "summary").textContent, "Nguồn dữ liệu cổng sinh viên");
+  const source = nodes.find(({ tag }) => tag === "li");
+  assert.match(source.textContent, /^Lịch học · /);
+  assert.match(source.textContent, /6\/12\/(?:20)?26/);
+  assert.match(source.textContent, /10:00:00/);
+  assert.doesNotMatch(nodes.map(({ textContent }) => textContent).join("\n"),
+    /Định tuyến Gemini|Nguồn xử lý tại server|Chế độ offline/);
+  widget.disconnectedCallback();
+});
+
+test("keeps a useful notice when Gemini falls back after a rate limit", async (t) => {
+  storage.clear();
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ type: "result", data: {
+    answer: "Kết quả từ dữ liệu cổng sinh viên.", mode: "fallback", fallback_reason: "rate_limit",
+  } }), { headers: { "Content-Type": "application/x-ndjson" } }));
+  const widget = await connect("fallback-session");
+  get(widget, "textarea").value = "Hôm nay tôi học gì?";
+  get(widget, "form").onsubmit(new Event("submit"));
+  await setImmediate();
+  assert.ok(descendants(widget.shadowRoot).some(({ textContent }) =>
+    textContent === "Gemini đang giới hạn lượt gọi · Đã dùng chế độ dự phòng"));
+  widget.disconnectedCallback();
+});
+
+test("persists comparison filters across pages and strips student values", async (t) => {
+  storage.clear();
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    bodies.push(JSON.parse(request.body));
+    return new Response(JSON.stringify({ type: "result", data: { answer: "GPA riêng tư 2.75", context: {
+      tools: ["get_student_grades"], comparison: { kind: "terms", periods: ["3", "4"], metrics: ["gpa"],
+        academic_year: null, gpa: 2.75, courses: ["SECRET-COURSE"] },
+    } } }), { headers: { "Content-Type": "application/x-ndjson" } });
+  });
+  const first = await connect("comparison-session");
+  get(first, "textarea").value = "So sánh GPA kỳ 3 và kỳ 4";
+  get(first, "form").onsubmit(new Event("submit"));
+  await setImmediate();
+  assert.doesNotMatch([...storage.values()].join(""), /2\.75|SECRET-COURSE|GPA riêng tư|short-lived-token/);
+  first.disconnectedCallback();
+  const next = await connect("comparison-session");
+  get(next, "textarea").value = "Còn điểm rèn luyện?";
+  get(next, "form").onsubmit(new Event("submit"));
+  await setImmediate();
+  assert.deepEqual(bodies[1].context.comparison, { kind: "terms", periods: ["3", "4"], metrics: ["gpa"], academic_year: null });
+  next.disconnectedCallback();
+});
+
 test("opens, minimizes, restores context on a new page and clears on close or identity change", async (t) => {
   storage.clear();
   const bodies = [];
@@ -168,26 +228,31 @@ test("opens, minimizes, restores context on a new page and clears on close or id
   other.disconnectedCallback();
 });
 
-test("preserves analysis operation, time scope and limits on follow-up", async (t) => {
+test("retains lookup predicates across navigation without storing record fields", async (t) => {
   storage.clear();
   const bodies = [];
-  const analysis = {subject: "gpa", operation: "plan", improvement_limit: 0, limit_requested: true, priority: "graduation_progress"};
   t.mock.method(globalThis, "fetch", async (_url, request) => {
     bodies.push(JSON.parse(request.body));
-    return new Response(JSON.stringify({ type: "result", data: { answer: "Ưu tiên môn bắt buộc.", context: {
-      intent: "academic_analysis", academic_year_reference: "previous", term: 4,
-      analysis: { ...analysis, raw_evidence: "private text" },
+    return new Response(JSON.stringify({ type: "result", data: { answer: "private-email@example.edu.vn", context: {
+      tools: ["get_announcements"], lookup: {
+        tool: "get_announcements", date_from: "2026-12-06", date_to: "2026-12-06",
+        filters: [{ field: "category", op: "eq", value: "academic", student_email: "private-email@example.edu.vn" }],
+        student_email: "private-email@example.edu.vn", gpa: 3.78, view: "records", history: false,
+      },
     } } }), { headers: { "Content-Type": "application/x-ndjson" } });
   });
-  const widget = await connect("analysis-session");
-  get(widget, "button", "launcher").onclick();
-  for (const question of ["Nếu không học cải thiện thì sao?", "Thế ưu tiên đúng hạn?"]) {
-    get(widget, "textarea").value = question;
-    get(widget, "form").onsubmit(new Event("submit"));
-    await setImmediate();
-  }
-  assert.deepEqual(bodies[1].context.analysis, analysis);
-  assert.equal(bodies[1].context.academic_year_reference, "previous");
-  assert.equal(bodies[1].context.term, 4);
-  widget.disconnectedCallback();
+  const first = await connect("lookup-session");
+  get(first, "textarea").value = "Thông báo học vụ ngày 06/12/2026?";
+  get(first, "form").onsubmit(new Event("submit"));
+  await setImmediate();
+  assert.doesNotMatch([...storage.values()].join(""), /private-email|3\.78|short-lived-token/);
+  first.disconnectedCallback();
+  const next = await connect("lookup-session");
+  get(next, "textarea").value = "Còn số lượng?";
+  get(next, "form").onsubmit(new Event("submit"));
+  await setImmediate();
+  assert.deepEqual(bodies[1].context.lookup.filters, [{ field: "category", op: "eq", value: "academic" }]);
+  assert.equal(bodies[1].context.lookup.date_from, "2026-12-06");
+  assert.equal(bodies[1].context.lookup.requires_repeat, false);
+  next.disconnectedCallback();
 });
