@@ -99,6 +99,7 @@ type Message = {
   role: "user" | "assistant";
   content: string;
   sources?: Source[];
+  fallbackNotice?: string;
   status?: "sending" | "failed";
   timestamp?: number;
 };
@@ -571,7 +572,11 @@ function parseAnswerBlocks(rawAnswer: string) {
   return blocks;
 }
 
-function AssistantAnswer({ answer, sources = [] }: { answer: string; sources?: Source[] }) {
+function AssistantAnswer({ answer, sources = [], fallbackNotice }: {
+  answer: string;
+  sources?: Source[];
+  fallbackNotice?: string;
+}) {
   const [copied, setCopied] = useState(false);
 
   async function copyAnswer() {
@@ -605,6 +610,7 @@ function AssistantAnswer({ answer, sources = [] }: { answer: string; sources?: S
           </span>
         </div>
 
+        {fallbackNotice && <p role="status">{fallbackNotice}</p>}
         <div className="dynamic-answer-text">
           {parseAnswerBlocks(answer).map((block, bIdx) => {
             if (block.type === "list" && block.items) {
@@ -933,7 +939,16 @@ export default function Home() {
       });
       if (!response.ok) throw new Error("Request failed");
       setBackendStatus("online");
-      const payload = (await response.json()) as { answer: string; sources?: Source[] };
+      const payload = (await response.json()) as {
+        answer: string;
+        sources?: Source[];
+        processing?: { generation_mode?: string; generation_fallback_reason?: string };
+      };
+      const fallbackNotice = payload.processing?.generation_mode === "fallback"
+        ? payload.processing.generation_fallback_reason === "rate_limit"
+          ? "Gemini đang giới hạn lượt gọi. UniMate đã dùng chế độ dự phòng."
+          : "UniMate đã dùng chế độ dự phòng."
+        : undefined;
       const assistantTimestamp = Date.now();
       setConversations((current) => current.map((item) => (
         item.id === conversationId ? {
@@ -945,7 +960,8 @@ export default function Home() {
                 ? { ...message, status: undefined }
                 : message
             )),
-            { role: "assistant", content: payload.answer, sources: payload.sources ?? [], timestamp: assistantTimestamp },
+            { role: "assistant", content: payload.answer, sources: payload.sources ?? [], fallbackNotice,
+              timestamp: assistantTimestamp },
           ],
         } : item
       )));
@@ -1098,7 +1114,8 @@ export default function Home() {
                                 </div>
                               </div>
                             ) : (
-                              <AssistantAnswer answer={message.content} sources={message.sources} />
+                              <AssistantAnswer answer={message.content} sources={message.sources}
+                                fallbackNotice={message.fallbackNotice} />
                             )}
                           </Fragment>
                         );

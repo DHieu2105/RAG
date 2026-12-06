@@ -5,6 +5,7 @@ from decimal import Decimal
 import re
 import unicodedata
 
+from app.agent.understanding import rewrite
 from app.schemas.agent import ComparisonContext
 
 
@@ -27,6 +28,8 @@ class AnalysisRequest:
     targets: tuple[Target, ...] = ()
     combined: bool = False
     clarification: str | None = None
+    new_credits: int | None = None
+    grade_letter: str | None = None
 
 
 WORDS = {"nhat": 1, "mot": 1, "hai": 2, "ba": 3, "tu": 4, "bon": 4,
@@ -38,7 +41,28 @@ METRICS = {"gpa": r"\bgpa\b|diem trung binh|ket qua hoc tap|bang diem|hoc luc",
 
 
 def parse_analysis(question: str, previous: ComparisonContext | None = None) -> AnalysisRequest | None:
+    question = rewrite(question)
     text = fold(question)
+    if re.search(r"\b(?:keo|lam giam)\b.{0,30}\b(?:gpa|diem trung binh)\b", text) or re.search(
+        r"\b(?:gpa|diem trung binh)\b.{0,20}\bxuong\b", text
+    ):
+        return AnalysisRequest("gpa_impact")
+
+    credit_match = re.search(
+        r"\b(?:hoc them|dang ky them|them)\s+(\d{1,3})\s+tin chi\b", text,
+    )
+    if credit_match and re.search(r"\b(?:gpa|diem trung binh)\b", text) and re.search(r"\b(?:neu|gia su|gia dinh|dat|len)\b", text):
+        credits = int(credit_match[1])
+        letter_match = re.search(r"\b(?:dat|len|muc)\s+([abcdf]\+?)(?![a-z0-9+])", text)
+        if not letter_match:
+            return AnalysisRequest(
+                "project_credits",
+                clarification="Hãy nêu rõ mức điểm chữ giả định cho các tín chỉ mới, ví dụ: ‘Nếu học thêm 15 tín chỉ đạt B+ thì GPA bao nhiêu?’.",
+            )
+        if not 1 <= credits <= 180:
+            return AnalysisRequest("project_credits", clarification="Số tín chỉ dự kiến phải từ 1 đến 180.")
+        return AnalysisRequest("project_credits", new_credits=credits, grade_letter=letter_match[1].upper())
+
     # What-if requests take precedence over period parsing: 6 and 8 are scores.
     scenario = bool(re.search(r"\bgpa\b|diem trung binh", text) and re.search(
         r"\bneu\b|gia su|gia dinh|phuong an|cai thien|hoc lai|tang bao nhieu|tang nhieu hon", text)

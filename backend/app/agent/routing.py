@@ -10,6 +10,7 @@ import unicodedata
 from app.agent.gemini_plan import PlanningError, select_sources as _request_gemini
 from app.agent.analysis_requests import AnalysisRequest, parse_analysis
 from app.agent.data_queries import DataQuery, LookupRequest, _dates, parse_lookup
+from app.agent.understanding import rewrite
 from app.rag.from_scratch.policy_sections import policy_scope
 from app.rag.from_scratch.query_understanding import has_personal_reference
 from app.schemas.agent import ConversationContext, HandbookTopic, LiveTool, PageContext
@@ -195,11 +196,16 @@ def _lookup_plan(lookup: LookupRequest, question: str, previous: ConversationCon
 
 
 def plan_question(question: str, previous: ConversationContext, page: PageContext | None = None) -> Plan:
+    question = rewrite(question)
     normalized = fold(question)
     analysis = parse_analysis(question, previous.comparison)
     if analysis:
         if analysis.operation == "scenario":
             return Plan((LiveTool.GRADES,), True, HandbookTopic.RETAKE, analysis=analysis)
+        if analysis.operation == "project_credits":
+            return Plan((LiveTool.GRADES,), True, HandbookTopic.GRADES, analysis=analysis)
+        if analysis.operation == "gpa_impact":
+            return Plan((LiveTool.GRADES,), False, None, analysis=analysis)
         tools = [LiveTool.GRADES]  # Anchor period numbering to the authenticated transcript.
         if "training" in analysis.comparison.metrics:
             tools.append(LiveTool.TRAINING)

@@ -276,5 +276,113 @@ def simulate(request: AnalysisRequest, live: list[LiveResult], chunks: list[dict
         columns=["Phương án / điểm chính thức → mục tiêu", "GPA mới / 4", "Chênh lệch GPA", "TC tích lũy mới", "Điều kiện đăng ký"], rows=rows)])
 
 
+def _validated_basis(grades: Grades, rules: GradeRules):
+    official = {}
+    for g in grades.courses:
+        if g.code in official and (g.credits != official[g.code].credits or g.course != official[g.code].course):
+            return None, "Các lần học của cùng một mã môn không thống nhất tên hoặc tín chỉ; cần xác minh trước khi phân tích."
+        if g.code not in official or g.score > official[g.code].score:
+            official[g.code] = g
+    for g in official.values():
+        converted = rules.convert(dec(g.score))
+        threshold = rules.thesis_score if "do an tot nghiep" in fold(g.course) else rules.pass_score
+        if not g.credits or converted is None or g.grade_point is None or converted[1] != dec(g.grade_point) or g.passed != (dec(g.score) >= threshold):
+            return None, "Điểm, tín chỉ hoặc trạng thái đạt của bảng điểm chưa khớp bảng quy đổi trong sổ tay; chưa thể tính GPA đáng tin cậy."
+    passed = [g for g in official.values() if g.passed]
+    credits = sum(g.credits for g in passed)
+    points = sum((dec(g.grade_point) * g.credits for g in passed), Decimal(0))
+    if not credits or grades.gpa is None or credits != grades.earned_credits or rounded(points / credits) != dec(grades.gpa):
+        return None, "Chưa tái lập được GPA tích lũy từ toàn bộ điểm chính thức và tín chỉ đã đạt. Cần bảng điểm đầy đủ, thống nhất trước khi phân tích."
+    return (official, passed, credits, points), None
+
+
+def project_credits(request: AnalysisRequest, live: list[LiveResult], chunks: list[dict]) -> Outcome:
+    if request.clarification:
+        return _missing(request.clarification)
+    grades = _payload(live, LiveTool.GRADES, Grades)
+    rules = grade_rules(chunks)
+    if grades is None:
+        return _missing("Chưa lấy được bảng điểm đầy đủ để dự báo GPA.")
+    if rules is None:
+        return _missing("Chưa truy xuất đủ bảng quy đổi điểm và công thức GPA tích lũy trong sổ tay để dự báo.")
+    basis, error = _validated_basis(grades, rules)
+    if error:
+        return _missing(error)
+    _, _, credits, points = basis
+    letter = request.grade_letter
+    point_map = {band_letter: gp for _, _, band_letter, gp in rules.bands}
+    gp = point_map.get(letter)
+    if gp is None or gp < 1 or not request.new_credits:
+        return _missing(f"Mức điểm {letter} không tạo tín chỉ tích lũy đạt hoặc chưa hợp lệ để dự báo.")
+    new_credits = credits + request.new_credits
+    new_points = points + gp * request.new_credits
+    baseline = points / credits
+    projected = new_points / new_credits
+    rows = [[
+        f"Học thêm {request.new_credits} TC đạt {letter} ({gp:g}/4)",
+        f"{rounded(projected):.2f}",
+        f"{projected - baseline:+.4f}",
+        new_credits,
+    ]]
+    answer = "\n\n".join([
+        f"GPA tích lũy hiện tại **{grades.gpa:.2f}/4** trên **{credits} tín chỉ đã đạt**.",
+        f"Nếu tích lũy thêm **{request.new_credits} tín chỉ mới** với mức điểm **{letter} ({gp:g}/4)**, "
+        f"GPA tích lũy dự kiến đạt **{rounded(projected):.2f}/4** (**{projected - baseline:+.4f}** điểm) trên **{new_credits} tín chỉ**.",
+        "Lưu ý: phép tính giả định toàn bộ là tín chỉ mới chưa từng tích lũy; môn học lại hoặc học cải thiện thay thế theo điểm cao nhất.",
+    ])
+    return Outcome(answer, [DataTable(
+        tool=LiveTool.GRADES,
+        title="Dự báo GPA tích lũy với tín chỉ mới",
+        columns=["Giả định", "GPA mới / 4", "Chênh lệch GPA", "Tổng TC tích lũy"],
+        rows=rows,
+    )])
+
+
+def gpa_impact(live: list[LiveResult]) -> Outcome:
+    grades = _payload(live, LiveTool.GRADES, Grades)
+    if grades is None or grades.gpa is None:
+        return _missing("Chưa có GPA tích lũy chính thức để phân tích các môn kéo điểm xuống.")
+    official = {}
+    for g in grades.courses:
+        if g.code not in official or g.score > official[g.code].score:
+            official[g.code] = g
+    passed = [g for g in official.values() if g.passed and g.grade_point is not None and g.credits]
+    credits = sum(g.credits for g in passed)
+    if not credits:
+        return _missing("Chưa có học phần đã đạt để phân tích tác động GPA.")
+    points = sum((dec(g.grade_point) * g.credits for g in passed), Decimal(0))
+    baseline = points / credits
+    drags = [
+        (g, (baseline - dec(g.grade_point)) * g.credits)
+        for g in passed if dec(g.grade_point) < baseline
+    ]
+    drags.sort(key=lambda item: (-item[1], item[0].code))
+    if not drags:
+        return Outcome("Không có học phần đã đạt nào thấp hơn GPA tích lũy hiện tại.")
+    rows = [
+        [g.code, g.course, g.credits, f"{g.score:g}", g.letter or "—", f"{g.grade_point:g}", f"-{deficit:.2f}"]
+        for g, deficit in drags[:8]
+    ]
+    top = drags[0][0]
+    answer = "\n\n".join([
+        f"GPA tích lũy hiện tại là **{grades.gpa:.2f}/4** trên **{credits} tín chỉ đã đạt**.",
+        f"Học phần kéo GPA xuống nhiều nhất là **{top.code} – {top.course}** "
+        f"({top.credits} TC, điểm hệ 4: {top.grade_point:g}). "
+        "Để học cải thiện, cần đối chiếu điểm chữ (D, D+, C, C+) theo Khoản 5 Điều 9 trong sổ tay.",
+    ])
+    return Outcome(answer, [DataTable(
+        tool=LiveTool.GRADES,
+        title="Các học phần đang kéo GPA tích lũy xuống",
+        columns=["Mã HP", "Học phần", "TC", "Hệ 10", "Điểm chữ", "Hệ 4", "Độ kéo (TC × chênh lệch)"],
+        rows=rows,
+    )])
+
+
 def analyze(request: AnalysisRequest, live: list[LiveResult], chunks: list[dict], page_term=None) -> Outcome:
-    return simulate(request, live, chunks) if request.operation == "scenario" else compare(request, live, page_term)
+    if request.operation == "scenario":
+        return simulate(request, live, chunks)
+    if request.operation == "project_credits":
+        return project_credits(request, live, chunks)
+    if request.operation == "gpa_impact":
+        return gpa_impact(live)
+    return compare(request, live, page_term)

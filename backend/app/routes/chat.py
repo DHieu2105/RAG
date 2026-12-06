@@ -8,18 +8,21 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 
-from app.agent.routing import fold
+from app.agent.routing import fold, requests_another_student
+from app.agent.understanding import rewrite
 from app.deadline import run_before_deadline
 from app.rag.from_scratch.bm25 import build_bm25_index
 from app.rag.from_scratch.index_store import INDEX_PATH, load_index, save_index
 from app.rag.from_scratch.pipeline import (
     HYBRID_RETRIEVAL_MODE,
     SUPPORTED_RETRIEVAL_MODES,
+    _prepare_chat_context,
     build_index,
     chat_with_sources,
 )
-from app.rag.from_scratch.query_understanding import is_personal_record_lookup, normalize_query
-from app.schemas.chat import ChatRequest, ChatResponse
+from app.rag.from_scratch.policy_sections import Scope, scope_excerpt
+from app.rag.from_scratch.query_understanding import has_personal_reference, is_personal_record_lookup, normalize_query
+from app.schemas.chat import ChatRequest, ChatResponse, ChatSource
 
 
 rag_chat = chat_with_sources
@@ -100,12 +103,48 @@ async def chat_endpoint_with_deadline(request: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=500, detail="Không thể xử lý câu hỏi.") from None
 
 
+def _scope_sources(scope: Scope) -> list[ChatSource]:
+    try:
+        chunks, _, _ = get_rag_index()
+    except (OSError, ValueError):
+        return []
+    prepared = _prepare_chat_context([chunk for chunk in chunks if scope.matches(chunk)], chunks)
+    sources = []
+    for chunk in prepared:
+        if excerpt := scope_excerpt(chunk, scope):
+            sources.append(ChatSource(
+                part=scope.part, chapter=chunk.get("chapter"), article=scope.article,
+                part_title=chunk.get("part_title"), chapter_title=chunk.get("chapter_title"),
+                article_title=chunk.get("article_title"),
+                clauses=sorted(scope.clauses.intersection(chunk["clauses"])),
+                page_start=chunk.get("page_start"), page_end=chunk.get("page_end"),
+                evidence=[excerpt],
+            ))
+    return sources
+
+
 def chat_endpoint(request: ChatRequest) -> ChatResponse:
-    if is_personal_record_lookup(request.question) or DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(request.question))):
-        return ChatResponse(
-            answer="UniMate Web không có quyền truy cập hồ sơ của bạn. "
-            "Hãy mở Trợ lý UniMate trong cổng sinh viên sau khi đăng nhập để tra cứu dữ liệu cá nhân."
-        )
+    web_limit = (
+        "UniMate Web không có quyền truy cập hồ sơ của bạn. "
+        "Hãy mở Trợ lý UniMate trong cổng sinh viên sau khi đăng nhập để tra cứu dữ liệu cá nhân."
+    )
+    if requests_another_student(request.question):
+        return ChatResponse(answer="Bạn chỉ có quyền truy xuất dữ liệu của tài khoản đang xác thực trong cổng sinh viên.")
+
+    question = rewrite(request.question)
+    if is_personal_record_lookup(question) or DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(question))):
+        return ChatResponse(answer=web_limit)
+
+    folded = fold(question)
+    if re.search(r"\b(?:cap bang|nhan bang|thoi han cap bang)\b", folded):
+        sources = _scope_sources(Scope("2.1", 15, frozenset({2})))
+        evidence = fold(" ".join(text for source in sources for text in source.evidence))
+        if sources and re.search(r"\b0?3 thang\b", evidence):
+            return ChatResponse(
+                answer="Theo sổ tay, trường cấp bằng trong **03 tháng** từ khi bạn đủ điều kiện tốt nghiệp "
+                       "và hoàn thành nghĩa vụ với trường. " + (web_limit if has_personal_reference(question) else ""),
+                sources=sources,
+            )
 
     try:
         chunks, vectorizer, document_vectors = get_rag_index()
@@ -116,16 +155,31 @@ def chat_endpoint(request: ChatRequest) -> ChatResponse:
             else None
         )
         result = rag_chat(
-            request.question,
+            question,
             chunks,
             vectorizer,
             document_vectors,
             history=[message.model_dump() for message in request.history],
             bm25_index=bm25_index,
             retrieval_mode=retrieval_mode,
+            public_only=True,
         )
         if isinstance(result, str):
             return ChatResponse(answer=result)
+        if "tot nghiep" in folded and result.get("sources"):
+            honors_match = re.search(r"\bloai\s+(gioi|xuat sac)\b", folded)
+            if honors_match:
+                classification = _scope_sources(Scope("2.1", 10, frozenset({4})))
+                if classification:
+                    evidence = fold(" ".join(text for source in classification for text in source.evidence))
+                    excellent = honors_match[1] == "xuat sac"
+                    expected = "3,6 den 4,0" if excellent else "3,2 den can 3,6"
+                    if expected in evidence:
+                        ranking = "Xuất sắc từ **3,6 đến 4,0/4**." if excellent else "Giỏi từ **3,2 đến dưới 3,6/4**."
+                        result["answer"] = f"Sổ tay xếp loại {ranking}\n\n" + result["answer"]
+                        result["sources"] += [source.model_dump() for source in classification]
+        if has_personal_reference(question):
+            result["answer"] = web_limit + ("\n\n" + result["answer"] if result.get("sources") else "")
         return ChatResponse(**result)
     except Exception as exc:
         raise HTTPException(

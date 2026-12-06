@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from app.agent.analysis_requests import WORDS, fold
 from app.agent.data_catalog import DEFAULTS, FIELDS, NUMERIC
+from app.agent.understanding import rewrite
 from app.rag.from_scratch.query_understanding import calendar_record_intents
 from app.schemas.agent import LiveTool as T, LookupContext, LookupFilter
 
@@ -302,6 +303,7 @@ def _numeric_filters(tool: T, text: str):
 
 
 def parse_lookup(question: str, previous: LookupContext | None = None, *, calendar_tools: tuple[T, ...] = ()) -> LookupRequest | None:
+    question = rewrite(question)
     text = fold(question)
     followup = bool(previous and re.search(r"^(?:con|the|vay)\b", text))
     codes = tuple(dict.fromkeys(code.upper() for code in re.findall(r"\b[a-z]{1,8}\d{1,8}\b", text)

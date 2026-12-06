@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .chat import ChatResponse
+from .chat import ChatResponse, ProcessingInfo
 
 
 class LiveTool(StrEnum):
@@ -174,5 +174,6 @@ class AgentResponse(ChatResponse):
     context: ConversationContext = Field(default_factory=ConversationContext)
     mode: Literal["offline", "gemini", "fallback"] = "offline"
     fallback_reason: Literal["rate_limit", "configuration", "provider", "network", "invalid_response"] | None = None
+    processing: ProcessingInfo | None = None
     page_source: PageSource | None = None
     page_tables: list[PageTable] = Field(default_factory=list)

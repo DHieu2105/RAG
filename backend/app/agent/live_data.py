@@ -104,6 +104,8 @@ class Semester(PortalData):
 class Grades(PortalData):
     gpa: GradePoint | None
     earned_credits: Count
+    gpa_credits: Count | None = None
+    gpa_weighted_points: Annotated[float, Field(ge=0, le=40_000)] | None = None
     term: Title | None = None
     current_term: TermNumber | None = None
     latest_completed_term: Title | None = None
@@ -151,6 +153,7 @@ class Training(PortalData):
     term: Title | None = None
     score: Annotated[int, Field(ge=0, le=100)] | None = None
     term_number: TermNumber | None = None
+    current_term: TermNumber | None = None
     history: list["TrainingTerm"] = Field(default_factory=list, max_length=40)
 
 

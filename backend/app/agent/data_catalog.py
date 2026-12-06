@@ -58,6 +58,8 @@ FIELDS = {
     T.GRADES: {**SCORES,
         "gpa": ("GPA tích lũy", "gpa|diem trung binh tich luy|diem trung binh chung"),
         "earned_credits": ("Tín chỉ tích lũy", "tin chi tich luy|tin chi da dat"),
+        "gpa_credits": ("Tín chỉ tính GPA", "tin chi tinh gpa|tin chi quy doi gpa"),
+        "gpa_weighted_points": ("Tổng điểm có trọng số", "tong diem co trong so|tong diem tich luy"),
         "current_term": ("Kỳ hiện tại", "ky hien tai"),
         "latest_completed_term": ("Kỳ có điểm gần nhất", "ky co diem gan nhat|ky da hoan thanh gan nhat"),
         "semester_gpa": ("GPA kỳ có điểm gần nhất", "gpa ky gan nhat"),
@@ -81,6 +83,7 @@ FIELDS = {
                 "paid_vnd": ("Đã nộp (VND)", "da nop|da dong|da thanh toan"),
                 "due_date": ("Hạn nộp", "han nop|han dong|han thanh toan|ngay het han|den han")},
     T.TRAINING: {"term_number": COMMON["term_number"], "term": COMMON["term"],
+                 "current_term": ("Học kỳ hiện tại", "hoc ky hien tai|ky hien tai"),
                  "score": ("Điểm rèn luyện / 100", "diem ren luyen|ren luyen|drl")},
     T.CURRICULUM: {**COURSES,
                    "program": ("Ngành học", "nganh hoc"),
@@ -149,7 +152,7 @@ DEFAULTS = {
 }
 
 SUMMARY_FIELDS = {
-    T.GRADES: {"gpa", "earned_credits", "current_term", "latest_completed_term", "semester_gpa", "term"},
+    T.GRADES: {"gpa", "earned_credits", "gpa_credits", "gpa_weighted_points", "current_term", "latest_completed_term", "semester_gpa", "term"},
     T.CURRICULUM: {"program", "required_credits", "current_term"},
     T.GRADUATION: {"earned_credits", "required_credits", "remaining_credits", "current_term", "standard_terms",
                    "expected_credits", "overdue_required", "official_gpa", "target_gpa", "remaining_gpa_required"},

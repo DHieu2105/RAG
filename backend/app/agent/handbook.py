@@ -8,14 +8,14 @@ from app.rag.from_scratch.policy_sections import policy_answer
 from app.rag.from_scratch.pipeline import (
     HYBRID_RETRIEVAL_MODE,
     NO_RELEVANT_DOCUMENT_ANSWER,
-    _prepare_chat_context,
     _select_sources,
     answer_from_chat_context,
+    prepare_answer_context,
     retrieve_for_chat,
 )
 from app.rag.from_scratch.query_understanding import analyze_query
 from app.routes.chat import get_bm25_index, get_rag_index, get_retrieval_mode
-from app.schemas.chat import ChatResponse
+from app.schemas.chat import ChatResponse, ProcessingInfo
 
 
 def search_student_handbook(question: str) -> list[dict]:
@@ -28,25 +28,31 @@ def search_student_handbook(question: str) -> list[dict]:
     )
     if any(not item.get("_context_complete", True) for item in results):
         return []
-    return _prepare_chat_context(results, chunks)
+    return prepare_answer_context(question, results, chunks)
 
 
-def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None = None) -> ChatResponse:
+def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None = None,
+                    permit_online: bool = True) -> ChatResponse:
     if not chunks:
-        return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER)
+        return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER,
+                            processing=ProcessingInfo(failure_stage="retrieval"))
     grounded_policy = policy_answer(question, chunks)
-    if grounded_policy:
-        return ChatResponse(**grounded_policy)
-    if os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1":
+    if grounded_policy and not (permit_online and os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1"):
+        return ChatResponse(**grounded_policy, processing=ProcessingInfo(generation_mode="local"))
+    if permit_online and os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1":
         try:
             with deadline_scope(phase_deadline(14.0) if deadline is None else deadline):
-                generated = ChatResponse(**answer_from_chat_context(question, chunks))
+                generated = ChatResponse(**answer_from_chat_context(
+                    question, chunks, public_only=True, online=True,
+                ))
             if generated.sources:
                 return generated
         except (RuntimeError, ValueError):
             pass
 
     # Offline demo excerpts keep the original evidence and source metadata.
+    if grounded_policy:
+        return ChatResponse(**grounded_policy, processing=ProcessingInfo(generation_mode="local"))
     analysis = analyze_query(question)
     relevant = [chunk for chunk in chunks if context_is_relevant(analysis, [chunk])]
     excerpts = []
@@ -62,5 +68,10 @@ def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None
         excerpts.append(f"- {excerpt} *({article}{page})*")
         selected += sources
     if not selected:
-        return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER)
-    return ChatResponse(answer="**Trích đoạn sổ tay**\n\n" + "\n".join(excerpts), sources=selected)
+        return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER,
+                            processing=ProcessingInfo(failure_stage="retrieval"))
+    return ChatResponse(
+        answer="**Trích đoạn sổ tay**\n\n" + "\n\n".join(excerpts),
+        sources=selected,
+        processing=ProcessingInfo(generation_mode="local"),
+    )

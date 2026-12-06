@@ -11,11 +11,13 @@ from app.agent.live_data import LiveResult, read_live
 from app.agent.page_context import answer_visible, visible_grade_cells
 from app.agent.routing import Plan, fold, plan_question, requests_another_student
 from app.agent.student_api import StudentAPI
+from app.agent.understanding import rewrite
 from app.deadline import phase_deadline
+from app.rag.from_scratch.llm import configured_model
 from app.rag.from_scratch.policy_sections import policy_scope
 from app.rag.from_scratch.query_understanding import is_personal_record_lookup
 from app.schemas.agent import AgentRequest, AgentResponse, ConversationContext, HandbookTopic, LiveTool, PageSource
-from app.schemas.chat import ChatResponse
+from app.schemas.chat import ChatResponse, ProcessingInfo
 
 
 ISSUES = {
@@ -161,8 +163,8 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
             page_source=PageSource(**page.model_dump(exclude={"tables", "text", "filters"})) if plan.page and page else None,
         )
         return
-    policy_question = request.question
-    if plan.analysis and plan.analysis.operation == "scenario":
+    policy_question = rewrite(request.question)
+    if plan.analysis and plan.analysis.operation in ("scenario", "project_credits"):
         policy_question = SCENARIO_POLICY_QUERY
     if plan.topic and policy_scope(policy_question) is None and (plan.tools or plan.follow_up):
         hint = "học phí" if plan.topic == HandbookTopic.TUITION_POLICY else plan.topic.value
@@ -202,19 +204,25 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         answer = outcome.answer
         if handbook_error and plan.analysis.operation == "scenario":
             answer += "\n\n" + handbook.answer
-        if plan.analysis.operation == "scenario" and handbook.sources:
+        if plan.analysis.operation in ("scenario", "project_credits") and handbook.sources:
             answer += "\n\nCăn cứ: Phần 2.1, Điều 9 khoản 4–5 và Điều 10 khoản 1; xem trích dẫn sổ tay kèm theo."
-        elif plan.handbook:
+        elif plan.handbook and plan.analysis.operation == "compare":
             answer += "\n\n" + handbook.answer + "\n\nPhần so sánh trên chưa xác nhận bạn đủ điều kiện; cần đối chiếu đầy đủ dữ kiện của đúng kỳ xét và các điều kiện chung."
         if issues:
             answer += "\n\n" + "\n".join(issues)
         context = plan.context()
         if outcome.comparison:
             context.comparison = outcome.comparison
+        processing = handbook.processing or ProcessingInfo(generation_mode="local")
+        if plan.mode != "offline":
+            processing.planner_mode = plan.mode
+            processing.model = processing.model or configured_model()
+            processing.planner_fallback_reason = plan.fallback_reason
         yield AgentResponse(
             conversation_id=request.conversation_id, query_type=plan.query_type, status=status,
             answer=answer, sources=handbook.sources, live_sources=[item.source for item in live],
-            tables=outcome.tables, context=context, mode=plan.mode, fallback_reason=plan.fallback_reason,
+            tables=outcome.tables, context=context, processing=processing,
+            mode=plan.mode, fallback_reason=plan.fallback_reason,
             page_source=PageSource(**page.model_dump(exclude={"tables", "text", "filters"})) if plan.page and page else None,
         )
         return
@@ -250,6 +258,13 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         advice = _recommend(request.question, plan, live, handbook)
         if advice:
             sections.append(advice)
+    processing = handbook.processing or ProcessingInfo()
+    if plan.mode != "offline":
+        processing.planner_mode = plan.mode
+        processing.model = processing.model or configured_model()
+        processing.planner_fallback_reason = plan.fallback_reason
+    if live and processing.generation_mode == "none":
+        processing.generation_mode = "local"
     yield AgentResponse(
         conversation_id=request.conversation_id,
         query_type=plan.query_type,
@@ -258,6 +273,6 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         answer="\n\n".join(sections), sources=handbook.sources,
         live_sources=[item.source for item in live],
         tables=[item.table for item in live if item.table is not None],
-        context=plan.context(),
+        context=plan.context(), processing=processing,
         mode=plan.mode, fallback_reason=plan.fallback_reason, page_source=page_source, page_tables=page_tables,
     )

@@ -853,6 +853,9 @@ def chat_with_sources(
     bm25_index: BM25Index | None = None,
     retrieval_mode: str = HYBRID_RETRIEVAL_MODE,
     top_k: int = DEFAULT_TOP_K,
+    *,
+    public_only: bool = False,
+    online: bool = True,
 ) -> dict:
     """Simplified 5-step RAG workflow:
     1. User enters query.
@@ -873,12 +876,14 @@ def chat_with_sources(
     )
 
     if not results:
-        return {"answer": NO_RELEVANT_DOCUMENT_ANSWER, "sources": []}
+        return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, public_only)
 
     if any(not result.get("_context_complete", True) for result in results):
-        return {"answer": INCOMPLETE_CONTEXT_ANSWER, "sources": []}
+        return _unavailable_handbook(INCOMPLETE_CONTEXT_ANSWER, public_only)
 
-    context_chunks = _prepare_chat_context(results, chunks)
+    context_chunks = prepare_answer_context(question, results, chunks) if public_only else _prepare_chat_context(results, chunks)
+    if not context_chunks:
+        return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, public_only)
 
     if DEBUG_RAG:
         print("\n========== DEBUG CONTEXT CHUNKS ==========")
@@ -894,7 +899,7 @@ def chat_with_sources(
         print("\n========== END DEBUG CONTEXT CHUNKS ==========\n")
 
     try:
-        response = answer_from_chat_context(question, context_chunks, history)
+        response = answer_from_chat_context(question, context_chunks, history, public_only=public_only, online=online)
     except (RuntimeError, ValueError):
         fallback = extractive_answer(question, context_chunks)
         if fallback:
@@ -903,6 +908,75 @@ def chat_with_sources(
     if not response["sources"]:
         return extractive_answer(question, context_chunks) or response
     return response
+
+
+def _unavailable_handbook(answer: str, public_only: bool) -> dict:
+    result = {"answer": answer, "sources": []}
+    if public_only:
+        result["processing"] = {"failure_stage": "retrieval"}
+    return result
+
+
+def prepare_answer_context(question: str, results: list[dict], chunks: list[dict]) -> list[dict]:
+    from .policy_sections import complementary_scopes, guide_context, policy_scopes
+
+    if guide := guide_context(question, chunks):
+        return guide
+    context = _prepare_chat_context(results, chunks)
+    scopes = (*policy_scopes(question), *complementary_scopes(question))
+    if scopes:
+        additional = [chunk for chunk in chunks if any(scope.matches(chunk) for scope in scopes)]
+        context.extend(chunk for chunk in _prepare_chat_context(additional, chunks) if chunk not in context)
+    return context
+
+
+def extractive_handbook(question: str, chunks: list[dict]) -> dict:
+    """Return a small, verbatim evidence passage from an on-topic chunk."""
+    analysis = analyze_query(question)
+    for chunk in chunks:
+        if not chunk.get("text") or not context_is_relevant(analysis, [chunk]):
+            continue
+        sources = _select_sources([chunk])
+        if not sources or sources[0].get("page_start") is None:
+            continue
+        source = sources[0]
+        text = chunk["text"].strip()
+        sections = _clause_sections(text)
+        if len(sections) > 1:
+            focused = [(number, body) for number, body in sections.items()
+                       if context_is_relevant(analysis, [{**chunk, "text": body, "article_title": ""}])]
+            if focused:
+                number, text = focused[0]
+                if number in source["clauses"]:
+                    source["clauses"] = [number]
+        source["evidence"] = [text]
+        if source.get("part") == "2.1" and source.get("article") == 7 and 5 in source["clauses"]:
+            limit = re.search(r"tối thiểu (\d+) tín chỉ và tối đa (\d+) tín chỉ,\s*(trường hợp[^.]+\.)", text, re.I)
+            if limit:
+                text = (f"Mỗi học kỳ chính, bạn đăng ký từ **{limit[1]} đến {limit[2]} tín chỉ**. "
+                        + limit[3][0].upper() + limit[3][1:])
+        return {"answer": text, "sources": sources}
+    return {"answer": NO_RELEVANT_DOCUMENT_ANSWER, "sources": []}
+
+
+def _focused_policy_reply(question: str, grounded: dict) -> dict:
+    from app.agent.understanding import fold
+
+    normalized = fold(question)
+    requested_amount = re.search(r"\b(?:bao nhieu|toi thieu|it nhat)\b", normalized)
+    if not requested_amount:
+        return grounded
+    for source in grounded["sources"]:
+        excerpt = " ".join(source["evidence"])
+        if source["part"] == "2.5" and "tin chi" in normalized:
+            match = re.search(r"Số tín chỉ đăng ký học lần thứ nhất\s+\([^)]+\)\s+từ (\d+) tín chỉ trở lên", excerpt, re.I)
+            if match:
+                return {**grounded, "answer": f"Cần ít nhất **{match[1]} tín chỉ đăng ký lần đầu**, không tính ngoại ngữ tăng cường.", "sources": [source]}
+        if source["part"] == "2.1" and source["article"] == 15 and "gpa" in normalized:
+            match = re.search(r"toàn khóa học đạt từ ([0-9,.]+) thang điểm 4 trở lên", excerpt, re.I)
+            if match:
+                return {**grounded, "answer": f"GPA tích lũy toàn khóa cần đạt từ **{match[1]}/4** để đáp ứng ngưỡng điểm xét tốt nghiệp.", "sources": [source]}
+    return grounded
 
 
 def extractive_answer(question: str, context_chunks: list[dict]) -> dict | None:
@@ -945,13 +1019,57 @@ def answer_from_chat_context(
     question: str,
     context_chunks: list[dict],
     history: list[dict[str, str]] | None = None,
+    *,
+    public_only: bool = False,
+    online: bool = True,
 ) -> dict:
     """Generate the handbook answer and attach supporting citations."""
-    from .policy_sections import policy_answer
+    from .policy_sections import answer_policy_scope, complementary_scopes, guide_answer, policy_answer, policy_scopes
 
+    if guide := guide_answer(context_chunks):
+        return guide
     grounded_policy = policy_answer(question, context_chunks)
-    if grounded_policy:
+    if grounded_policy and not public_only:
         return grounded_policy
+    if public_only:
+        from app.agent.synthesis import build_public_evidence, render_local_policy, synthesize_public
+
+        extra_scopes = complementary_scopes(question)
+        supplemental = [result for scope in extra_scopes if (result := answer_policy_scope(scope, context_chunks))]
+        primary = grounded_policy or (supplemental[0] if supplemental else extractive_handbook(question, context_chunks))
+        if grounded_policy and not extra_scopes:
+            if grounded_policy["answer"].startswith("**So sánh"):
+                return {**grounded_policy, "processing": {"generation_mode": "local"}}
+            focused = _focused_policy_reply(question, grounded_policy)
+            if focused is not grounded_policy:
+                return {**focused, "processing": {"generation_mode": "local"}}
+        sources = primary["sources"].copy()
+        for result in supplemental:
+            sources.extend(source for source in result["sources"] if source not in sources)
+        if not sources:
+            return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, True)
+        scoped = bool(grounded_policy or supplemental)
+        exhaustive = scoped or analyze_query(question).requires_complete_coverage
+        requested = set(extra_scopes)
+        requested.update(policy_scopes(question))
+        missing = ()
+        if any(
+            not scope.clauses <= {clause for source in sources
+                                  if source["part"] == scope.part and source["article"] == scope.article
+                                  for clause in source["clauses"]}
+            for scope in requested
+        ):
+            missing = ("Mình xác minh được phần trên. Các đoạn sổ tay tìm được chưa bao phủ đủ các quy định liên quan.",)
+        package = build_public_evidence(question, sources, scoped_policy=exhaustive, missing=missing)
+        fast_answer = render_local_policy(package)
+        if fast_answer.pop("_direct_lookup", False):
+            return fast_answer
+        if not scoped and not exhaustive and not package.missing:
+            fast_answer["answer"] = primary["answer"]
+        return synthesize_public(
+            package, lambda system, prompt: _request_gemini(system, prompt, json_response=True),
+            online=online, fast_answer=fast_answer,
+        )
     context = build_context(context_chunks)
     if DEBUG_RAG:
         print("\n========== DEBUG CONTEXT SENT TO LLM ==========")

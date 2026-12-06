@@ -19,14 +19,75 @@ class Scope:
         )
 
 
+def _fold(question: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", question.casefold().replace("đ", "d"))
+                   if not unicodedata.combining(c))
+
+
+def scholarship_overview(question: str) -> bool:
+    text = _fold(question)
+    return bool(re.search(r"\b(?:loai hoc bong|cac hoc bong|hoc bong nao)\b", text)
+                and not re.search(r"\b(?:du dieu kien|muc|tieu chuan|duoc nhan|diem|quy trinh)\b", text))
+
+
+def failure_and_graduation(question: str) -> bool:
+    text = _fold(question)
+    return "tot nghiep" in text and bool(re.search(r"\b(?:truot|rot mon|khong dat|chua qua)\b", text))
+
+
+GUIDE_HEADING = re.compile(r"(?<!\S)([IVXLCDM]{1,8})\.\s+([A-ZÀ-ỸĐ][A-ZÀ-ỸĐ ,–-]+)(?=\s|$)")
+
+
+def guide_context(question: str, chunks: list[dict]) -> list[dict]:
+    """Read a named guide section in index order, independent of repeated clause numbers."""
+    topic = "vay von" if re.search(r"\b(?:vay von|vay tin dung)\b", _fold(question)) else None
+    if not topic:
+        return []
+    guides = [chunk for chunk in chunks if chunk.get("part") == "3"]
+    for index, chunk in enumerate(guides):
+        for heading in GUIDE_HEADING.finditer(chunk["text"]):
+            if topic not in _fold(heading[2]):
+                continue
+            sections = []
+            end_page = chunk["page_end"]
+            for following in guides[index:]:
+                text = following["text"][heading.end():] if following is chunk else following["text"]
+                next_heading = GUIDE_HEADING.search(text)
+                fragment = text[:next_heading.start()].strip() if next_heading else text.strip()
+                if fragment:
+                    sections.append(fragment)
+                    end_page = following["page_end"]
+                if next_heading:
+                    break
+            if sections:
+                text = re.sub(r"\s+(?=B\d+:)", "\n", "\n\n".join(sections))
+                return [{**chunk, "text": text, "article_title": heading[0].strip(), "clauses": [],
+                         "page_end": end_page, "_guide": topic}]
+    return []
+
+
+def guide_answer(context: list[dict]) -> dict | None:
+    chunk = next((item for item in context if item.get("_guide") == "vay von"), None)
+    if not chunk:
+        return None
+    text = chunk["text"]
+    source = {key: chunk.get(key) for key in ("part", "part_title", "article_title", "page_start", "page_end", "clauses")}
+    source["evidence"] = [text]
+    return {
+        "answer": ("**Điều kiện** · Mục này của sổ tay hướng dẫn sinh viên thuộc đối tượng được vay vốn xin giấy xác nhận. "
+                   "Mục này chưa liệt kê các nhóm đủ điều kiện vay.\n\n"
+                   "**Xin giấy xác nhận và nộp hồ sơ vay**\n\n" + text),
+        "sources": [source], "processing": {"generation_mode": "local"},
+    }
+
+
 def policy_scope(question: str) -> Scope | None:
     return next(iter(policy_scopes(question)), None)
 
 
 def policy_scopes(question: str) -> tuple[Scope, ...]:
-    """Find the governing section, never supply policy facts outside the index."""
-    text = question.casefold().replace("đ", "d")
-    text = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
+    """Find the governing sections, never supply policy facts outside the index."""
+    text = _fold(question)
     text = re.sub(r"duoi hoc|duoi khoi truong", "buoc thoi hoc", text)
     text = re.sub(r"ra truong", "tot nghiep", text)
     scopes = []
@@ -39,15 +100,35 @@ def policy_scopes(question: str) -> tuple[Scope, ...]:
             clauses.update({50: 3, 70: 2}[rate] for rate in (rates or {50, 70}))
         scopes.append(Scope("2.6", 3, frozenset(clauses)))
     if "hoc bong" in text:
-        scopes.append(Scope("2.5", None, frozenset({2} if "chinh sach" in text and "khuyen khich" not in text else {1})))
-    if re.search(r"canh bao (?:hoc|ket qua)", text):
+        if scholarship_overview(question):
+            scopes.append(Scope("2.5", None, frozenset({1, 2})))
+        else:
+            scopes.append(Scope("2.5", None, frozenset({2} if "chinh sach" in text and "khuyen khich" not in text else {1})))
+    if re.search(r"\bcanh bao (?:hoc|ket qua|la sao|la gi)\b", text):
         scopes.append(Scope("2.1", 11, frozenset({1})))
     if "buoc thoi hoc" in text:
         scopes.append(Scope("2.1", 11, frozenset({2, 3})))
+    if re.search(r"\bma (?:mon|hoc phan) tien quyet\b", text):
+        scopes.append(Scope("2.1", 7, frozenset({6})))
+    if re.search(r"\brut bot\b", text) and re.search(r"\b(?:lop|hoc phan|dang ky)\b", text):
+        scopes.append(Scope("2.1", 7, frozenset({7})))
+    if re.search(r"\b(?:khoi luong|dang ky).*(?:ky chinh|tin chi)|ky chinh.*(?:toi thieu|toi da)\b", text) and (
+        "ky chinh" in text and re.search(r"\b(?:khoi luong|toi thieu|toi da|ngoai le|dang ky)\b", text)
+    ):
+        scopes.append(Scope("2.1", 7, frozenset({5})))
+    if "xet" in text and "tot nghiep" in text and re.search(r"\b(?:may lan|bao nhieu lan|xet bo sung|dot xet)\b", text):
+        scopes.append(Scope("2.1", 15, frozenset({4})))
+    if re.search(r"\b(?:ha|giam|tut) (?:xep )?(?:loai|hang) tot nghiep\b", text):
+        scopes.append(Scope("2.1", 15, frozenset({3})))
+    if re.search(r"\b(?:nhan|giao|bao ve) (?:hoc phan )?do an\b", text):
+        clause = 2 if "bao ve" in text else 1
+        scopes.append(Scope("2.1", 13, frozenset({clause})))
     if "tot nghiep" in text and not re.search(r"bao ve|nhan do an|do an tot nghiep", text):
         if re.search(r"xep (?:loai|hang)|loai gioi|loai xuat sac", text):
             scopes.append(Scope("2.1", 15, frozenset({1, 3})))
-        else:
+        elif failure_and_graduation(question) or re.search(
+            r"dieu kien|yeu cau|cong nhan|duoc tot nghiep|du tot nghiep|tot nghiep chua|ky nua", text,
+        ) or not scopes:
             scopes.append(Scope("2.1", 15, frozenset({1})))
     if "xep loai hoc luc" in text:
         scopes.append(Scope("2.1", 10, frozenset({4})))
@@ -80,15 +161,18 @@ def scope_excerpt(chunk: dict, scope: Scope) -> str:
     )
 
 
-def policy_answer(question: str, prepared: list[dict]) -> dict | None:
-    scopes = policy_scopes(question)
+def answer_policy_scope(scope: Scope, prepared: list[dict], question: str = "") -> dict | None:
+    return _answer_scopes((scope,), prepared, question)
+
+
+def _answer_scopes(scopes: tuple[Scope, ...], prepared: list[dict], question: str = "") -> dict | None:
     if not scopes:
         return None
     passages = []
     sources = []
     covered = {scope: set() for scope in scopes}
     for chunk in prepared:
-        scope = next((scope for scope in scopes if scope.matches(chunk)), None)
+        scope = next((item for item in scopes if item.matches(chunk)), None)
         if scope is None:
             continue
         if not scope.matches(chunk) or not (excerpt := scope_excerpt(chunk, scope)):
@@ -106,16 +190,40 @@ def policy_answer(question: str, prepared: list[dict]) -> dict | None:
         sources.append(source)
     if any(not scope.clauses.issubset(covered[scope]) for scope in scopes):
         return None
-    comparison = scholarship_comparison(question, sources)
+    comparison = scholarship_comparison(question, sources) if question else None
     return {"answer": comparison or "**Căn cứ sổ tay sinh viên**\n\n" + "\n\n".join(passages), "sources": sources}
+
+
+def policy_answer(question: str, prepared: list[dict]) -> dict | None:
+    return _answer_scopes(policy_scopes(question), prepared, question)
+
+
+def complementary_scopes(question: str) -> tuple[Scope, ...]:
+    """Include separately named rules in public comparisons using the existing index."""
+    text = _fold(question)
+    scopes = []
+    if "buoc thoi hoc" in text:
+        scopes.append(Scope("2.1", 11, frozenset({2})))
+    if all(phrase in text for phrase in ("hoc bong", "chinh sach", "khuyen khich")):
+        scopes.append(Scope("2.5", None, frozenset({2})))
+    if "hoc bong" in text and "hoc phi" in text and re.search(r"\b(mien|giam)\b", text):
+        scopes.append(Scope("2.5", None, frozenset({2 if "chinh sach" in text else 1})))
+    if "quy doi" in text and ("diem chu" in text or re.search(r"(?<![\w+])(?:[abcdf]\+|[abcdf](?=\s|[?.!,]|$))", text)):
+        scopes.append(Scope("2.1", 10, frozenset({2})))
+    if "hoc phan" in text and ("tien quyet" in text or ("hoc truoc" in text and "dang ky" in text)):
+        scopes.append(Scope("2.1", 7, frozenset({6})))
+    if re.search(r"\b(?:nhan|giao|bao ve) (?:hoc phan )?do an\b", text) and "cong nhan tot nghiep" in text:
+        scopes.append(Scope("2.1", 15, frozenset({1})))
+    if failure_and_graduation(question):
+        scopes.append(Scope("2.1", 9, frozenset({5})))
+    return tuple(dict.fromkeys(scopes))
 
 
 def scholarship_comparison(question: str, sources: list[dict]) -> str | None:
     """Reshape complete handbook paragraphs into criteria without inventing cutoffs."""
-    if any(s['part'] != '2.5' or s['clauses'] != [1] for s in sources):
+    if any(s["part"] != "2.5" or s["clauses"] != [1] for s in sources):
         return None  # A multi-policy request must retain its other governing clauses.
-    text = unicodedata.normalize("NFD", question.casefold().replace("đ", "d"))
-    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = _fold(question)
     if not re.search(r"so sanh|doi chieu|khac nhau|khac biet|so voi", text) or "hoc bong" not in text or "chinh sach" in text:
         return None
     ranks = [rank for key, rank in (("kha", "Khá"), ("gioi", "Giỏi"), ("xuat sac", "Xuất sắc"))
@@ -127,19 +235,19 @@ def scholarship_comparison(question: str, sources: list[dict]) -> str | None:
     rows = []
     for rank in ranks:
         match = re.search(rf"Mức học bổng loại {rank}:\s*(.+?)(?=\s*\+\s*Mức học bổng|\s*-\s*Điều kiện|$)", evidence)
-        if not match or not match[1].rstrip().endswith('.'):
+        if not match or not match[1].rstrip().endswith("."):
             return None
         conditions = re.fullmatch(r"(.+?)\s+và điểm rèn luyện\s+(.+?)\.\s*(Mức học bổng.+\.)", match[1].strip())
         if not conditions:
             return None
         def cell(value):
-            return value.replace('|', '\\|').replace('\n', ' ')
+            return value.replace("|", "\\|").replace("\n", " ")
         rows.append(f"| {rank} | {cell(conditions[1])} | {cell(conditions[2])} | {cell(conditions[3])} |")
     common = re.search(r"-\s*Điều kiện để sinh viên được xét cấp học bổng:\s*(.+?)(?=\s*-\s*Điểm Trung bình|$)", evidence)
-    if not common or not common[1].strip().endswith('.') or "trong phạm vi quỹ học bổng" not in evidence:
+    if not common or not common[1].strip().endswith(".") or "trong phạm vi quỹ học bổng" not in evidence:
         return None
-    pages = sorted({p for source in sources if source['part'] == '2.5' for p in (source.get('page_start'), source.get('page_end')) if p is not None})
-    citation = f"Phần 2.5, mục 1" + (f", trang {pages[0]}–{pages[-1]}" if pages else "")
+    pages = sorted({p for source in sources if source["part"] == "2.5" for p in (source.get("page_start"), source.get("page_end")) if p is not None})
+    citation = "Phần 2.5, mục 1" + (f", trang {pages[0]}–{pages[-1]}" if pages else "")
     conditions = re.sub(r"\s*\+\s*", "\n- ", common[1]).strip()
     return ("**So sánh học bổng khuyến khích học tập**\n\n"
             "| Mức | Điều kiện học tập | Điều kiện rèn luyện | Mức học bổng |\n"
