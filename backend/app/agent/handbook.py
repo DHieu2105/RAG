@@ -24,6 +24,7 @@ def search_student_handbook(question: str) -> list[dict]:
     results = retrieve_for_chat(
         question, chunks, vectorizer, vectors, retrieval_mode=mode,
         bm25_index=get_bm25_index() if mode == HYBRID_RETRIEVAL_MODE else None,
+        validate_relevance=True,
     )
     if any(not item.get("_context_complete", True) for item in results):
         return []

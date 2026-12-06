@@ -14,6 +14,7 @@ const SOURCE_DATE = new Intl.DateTimeFormat("vi-VN", {
 const CONTEXT_TOOLS = new Set([
   "get_student_profile", "get_student_grades", "get_student_schedule", "get_exam_schedule",
   "get_tuition", "get_training_score", "get_curriculum", "get_graduation_status", "get_announcements",
+  "get_student_awards", "get_student_warnings", "get_student_decisions", "get_student_certificates", "get_student_registration",
 ]);
 const CONTEXT_TOPICS = new Set([
   "học bổng khuyến khích học tập", "điều kiện tốt nghiệp và xếp loại tốt nghiệp",
@@ -21,15 +22,62 @@ const CONTEXT_TOPICS = new Set([
   "cảnh báo kết quả học tập",
   "quy định miễn giảm học phí", "quy định học lại và học cải thiện",
 ]);
+const LOOKUP_FILTER_FIELDS = new Set(["category", "status", "attempt_type", "progress", "kind", "plan"]);
+const LOOKUP_FILTER_VALUES = new Set([
+  "academic", "school", "student", "academic|school", "academic|student", "school|student", "academic|school|student",
+  "first", "retake", "improvement", "passed", "failed", "in_progress", "not_registered", "required", "elective",
+  "major", "orientation", "preference", "hoc bong", "da khac phuc", "chua khac phuc", "da xac thuc",
+  "chua xac thuc", "da xac minh", "chua xac minh", "da chi tra", "het hieu luc", "con hieu luc",
+]);
+const LOOKUP_VIEWS = new Set(["records", "options", "standards", "semesters", "missing_required"]);
 
 function safeContext(value) {
   if (!value || typeof value !== "object") return null;
-  return {
+  const context = {
     tools: Array.isArray(value.tools) ? value.tools.filter((tool) => CONTEXT_TOOLS.has(tool)).slice(0, 4) : [],
     handbook_topic: CONTEXT_TOPICS.has(value.handbook_topic) ? value.handbook_topic : null,
     schedule_date: typeof value.schedule_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.schedule_date)
       ? value.schedule_date : null,
   };
+  const comparison = value.comparison;
+  if (comparison && ["terms", "years"].includes(comparison.kind) &&
+      Array.isArray(comparison.periods) && comparison.periods.length <= 8 &&
+      comparison.periods.every((p) => typeof p === "string" && /^(?:[1-9]|[1-3][0-9]|40|current|previous)$/.test(p)) &&
+      Array.isArray(comparison.metrics) && comparison.metrics.length >= 1 && comparison.metrics.length <= 3 &&
+      comparison.metrics.every((m) => ["gpa", "training", "tuition"].includes(m)) &&
+      (comparison.academic_year == null || /^(?:19|20)\d{2}-(?:19|20)\d{2}$/.test(comparison.academic_year))) {
+    context.comparison = {
+      kind: comparison.kind, periods: comparison.periods, metrics: comparison.metrics,
+      academic_year: comparison.academic_year ?? null,
+    };
+  }
+  const lookup = value.lookup;
+  const validLookupDate = (candidate) => candidate == null ||
+    (typeof candidate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(candidate) &&
+      Number.isFinite(Date.parse(candidate)) && new Date(candidate).toISOString().slice(0, 10) === candidate);
+  if (lookup && typeof lookup === "object" && CONTEXT_TOOLS.has(lookup.tool) &&
+      context.tools.includes(lookup.tool) &&
+      (lookup.term == null || (Number.isInteger(lookup.term) && lookup.term >= 1 && lookup.term <= 40)) &&
+      validLookupDate(lookup.date_from) && validLookupDate(lookup.date_to) &&
+      (lookup.date_from == null || lookup.date_to == null || lookup.date_from <= lookup.date_to) &&
+      (lookup.weekday == null || (Number.isInteger(lookup.weekday) && lookup.weekday >= 0 && lookup.weekday <= 6)) &&
+      (lookup.daypart == null || ["sang", "chieu", "toi"].includes(lookup.daypart)) &&
+      (lookup.course_code == null || (typeof lookup.course_code === "string" && /^[A-Z]{1,8}[0-9]{1,8}$/.test(lookup.course_code)))) {
+    const filters = lookup.filters ?? [];
+    const validFilters = Array.isArray(filters) && filters.length <= 8 && filters.every((filter) =>
+      filter && LOOKUP_FILTER_FIELDS.has(filter.field) && ["eq", "contains", "oneof"].includes(filter.op) &&
+      LOOKUP_FILTER_VALUES.has(filter.value));
+    context.lookup = {
+      tool: lookup.tool, term: lookup.term ?? null, date_from: lookup.date_from ?? null,
+      date_to: lookup.date_to ?? null, course_code: lookup.course_code ?? null,
+      filters: validFilters ? filters.map(({ field, op, value }) => ({ field, op, value })) : [],
+      history: lookup.history === true, view: LOOKUP_VIEWS.has(lookup.view) ? lookup.view : "records",
+      weekday: lookup.weekday ?? null, daypart: lookup.daypart ?? null,
+      requires_repeat: lookup.requires_repeat === true || !validFilters ||
+        (lookup.view != null && !LOOKUP_VIEWS.has(lookup.view)),
+    };
+  }
+  return context;
 }
 
 function element(tag, text = "", attrs = {}) {
@@ -355,14 +403,12 @@ class UniGuideChat extends HTMLElement {
       if (table.truncated) article.append(element("p", "Bảng đã được rút gọn."));
     }
     article.append(sourceDetails(data));
-    const labels = {
-      gemini: "Định tuyến Gemini · Nguồn xử lý tại server",
-      offline: "Chế độ offline",
-      fallback: data.fallback_reason === "rate_limit"
+    if (data.mode === "fallback") {
+      const message = data.fallback_reason === "rate_limit"
         ? "Gemini đang giới hạn lượt gọi · Đã dùng chế độ dự phòng"
-        : "Gemini không khả dụng · Đã dùng chế độ dự phòng",
-    };
-    if (Object.hasOwn(labels, data.mode)) article.append(element("p", labels[data.mode], { class: "status" }));
+        : "Gemini không khả dụng · Đã dùng chế độ dự phòng";
+      article.append(element("p", message, { class: "status" }));
+    }
     this.#log.append(article);
     this.#scrollLog();
   }

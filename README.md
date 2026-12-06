@@ -6,9 +6,9 @@
 
 Trợ lý học vụ thông minh, hỗ trợ tra cứu sổ tay sinh viên, truy xuất dữ liệu học vụ trực tiếp và tư vấn cá nhân hóa.
 
-UniMate AI sử dụng kiến trúc **RAG (Retrieval-Augmented Generation)** kết hợp tìm kiếm đa tầng (**TF-IDF + BM25 + Vector Embedding**) và LLM qua **Google Gemini API**.
+UniMate AI sử dụng kiến trúc **RAG (Retrieval-Augmented Generation)** với tìm kiếm **TF-IDF + BM25**, hợp nhất thứ hạng và tổng hợp qua **Google Gemini API**. Công cụ dense embedding phục vụ xử lý offline được giữ riêng; query expansion và reranking không bật mặc định trong luồng production.
 
-Hệ thống hỗ trợ tra cứu chính xác quy chế đào tạo tín chỉ, học bổng, điểm rèn luyện, chuẩn đầu ra... có trích dẫn rõ ràng (Điều, Khoản, số trang). Dự án được thiết kế linh hoạt, dễ dàng áp dụng cho sổ tay của bất kỳ trường nào.
+Hệ thống hỗ trợ tra cứu quy chế đào tạo tín chỉ, học bổng, điểm rèn luyện, chuẩn đầu ra... có trích dẫn (Điều, Khoản, số trang). Khi thay sổ tay hoặc trường, cần kiểm tra lại metadata, bảng quy đổi điểm và các quy tắc đối chiếu với bộ câu hỏi nghiệm thu.
 
 ## UniMate Web và UniMate Widget
 
@@ -22,6 +22,8 @@ Cả hai dùng cùng tiến trình FastAPI, pipeline truy xuất và chỉ mục
 Khi tích hợp Widget, đặt `UNIGUIDE_STUDENT_API_URL` trỏ đến API học vụ của cổng và cấu hình proxy của cổng trỏ đến FastAPI. Cổng cấp quyền đọc theo từng phiên. Xem [hướng dẫn tích hợp](EXPERIMENT_README.md). Student Portal Demo có repository và Vercel Project riêng, ở ngoài repository UniMate.
 
 ---
+
+Widget hỗ trợ đối chiếu GPA, điểm rèn luyện và học phí theo các học kỳ được chỉ định, GPA theo năm đào tạo, và mô phỏng tác động học lại/cải thiện đến GPA tích lũy. Ví dụ: “So sánh GPA, điểm rèn luyện và học phí kỳ 3 và kỳ 4”, “Nếu cải thiện EN101 lên 8 thì GPA bao nhiêu?”. Phép tính chạy bằng mã từ bảng điểm đã kiểm tra và bảng quy đổi truy xuất trong sổ tay; điểm xuất phát sai, thiếu tín chỉ hoặc thiếu quy định sẽ được báo rõ. So sánh học bổng Giỏi/Xuất sắc hiển thị bảng tiêu chí và điều kiện xét chung có nguồn trên cả Web và Widget.
 
 ## 📋 Yêu Cầu Cần Chuẩn Bị
 
@@ -204,9 +206,10 @@ Dùng Root Directory `backend`, preset Other, Python 3.12 và dependencies từ 
 | `UNIGUIDE_RETRIEVAL_MODE`, `UNIGUIDE_INDEX_PATH` | Giữ mặc định `hybrid` và bỏ trống đường dẫn để dùng index đi kèm. |
 | `UNIGUIDE_STUDENT_API_URL`, `UNIGUIDE_STUDENT_API_TIMEOUT` | Origin HTTPS của Portal có `/v1/session` và `/v1/me/*`. Bỏ URL trống nếu chỉ dùng Web. Timeout mặc định 4 giây, tối đa 8 giây được dùng cho mỗi lời gọi trong lượt chat. |
 | `UNIGUIDE_STUDENT_API_VERCEL_BYPASS_SECRET` | Tùy chọn. Automation Bypass secret của Student Portal nếu API Portal được Vercel bảo vệ. |
-| `UNIGUIDE_AGENT_MODEL_ENABLED`, `UNIGUIDE_AGENT_HANDBOOK_ONLINE`, `UNIGUIDE_AGENT_LIVE_SYNTHESIS` | Mặc định `0`. Bật riêng để định tuyến Gemini, tổng hợp đoạn sổ tay hoặc tổng hợp chỉ số học vụ. Tổng hợp chỉ số học vụ cần cờ định tuyến. Web vẫn dùng Gemini cho câu cần sinh câu trả lời. |
+| `UNIGUIDE_AGENT_MODEL_ENABLED`, `UNIGUIDE_AGENT_HANDBOOK_ONLINE` | Mặc định `0`. Bật riêng để định tuyến Gemini hoặc tổng hợp đoạn sổ tay. Web vẫn dùng Gemini cho câu cần sinh câu trả lời. |
+| `UNIGUIDE_AGENT_LIVE_SYNTHESIS` | Biến cũ, không còn bật tổng hợp tự do dữ liệu cá nhân. Nhận định học vụ dùng dữ kiện đã kiểm tra và mẫu có giới hạn kết luận. |
 
-Web và Agent dùng chung ngân sách xử lý 52 giây tính từ khi request vào ứng dụng, chừa 8 giây cho overhead của Vercel. Session và các tool đọc học vụ dùng tối đa 8 giây mỗi chặng, các tool chạy song song. Gemini Function Calling có tối đa 8 giây. Tổng hợp sổ tay của Widget chia sẻ 14 giây với retrieval, kể cả lượt tra cứu bổ sung. Tổng hợp nhận định học vụ có tối đa 6 giây. Một lần gọi sinh câu trả lời của Gemini dùng tối đa 16 giây trong ngân sách còn lại, gồm tối đa một lần thử lại nếu lỗi tạm thời và còn đủ thời gian. HTTP 429 đi thẳng vào luồng xử lý lỗi hoặc fallback hiện có.
+Web và Agent dùng chung ngân sách xử lý 52 giây tính từ khi request vào ứng dụng, chừa 8 giây cho overhead của Vercel. Session và các tool đọc học vụ dùng tối đa 8 giây mỗi chặng, các tool chạy song song. Gemini Function Calling có tối đa 8 giây. Tổng hợp sổ tay của Widget chia sẻ 14 giây với retrieval, kể cả lượt tra cứu bổ sung. Một lần gọi sinh câu trả lời của Gemini dùng tối đa 16 giây trong ngân sách còn lại, gồm tối đa một lần thử lại nếu lỗi tạm thời và còn đủ thời gian. HTTP 429 đi thẳng vào luồng xử lý lỗi hoặc fallback hiện có.
 
 ### Student Portal Demo và thứ tự phát hành
 
@@ -238,6 +241,10 @@ Giao diện đã được thiết kế sẵn dạng tổng quát. Khi muốn đ�
 ---
 
 ## 🧪 Kiểm Thử (Testing)
+
+Bộ hồi quy `backend/tests/test_answer_reliability.py` kiểm tra câu hỏi ngoài tài liệu, câu nhiều chủ đề, phân biệt “tối thiểu” với đại từ “tôi”, câu hỏi xét điều kiện cá nhân, môn còn nợ sau học lại và lỗi nguồn sổ tay. Phản hồi do mô hình sinh chỉ được trả khi từng ý có nguồn hỗ trợ; kiểm tra bao gồm phần, điều, khoản, trang, các con số, đơn vị và ngưỡng so sánh. Khi phần diễn giải không xác minh được hoặc mô hình không khả dụng, Web và Widget có thể trả trích đoạn gốc liên quan có nguồn. Nếu không có căn cứ liên quan, hệ thống thông báo thiếu thông tin. Trạng thái nội bộ `extractive` phân biệt trích đoạn với câu trả lời tổng hợp và không mặc nhiên tính là trả lời đầy đủ trong đánh giá.
+
+Các phép kiểm tra này là rào chắn theo cấu trúc và từ vựng, chưa phải chứng minh ngữ nghĩa hay đánh giá chất lượng độc lập. Cần đánh giá thêm bằng câu hỏi thực tế và đầu ra Gemini trước khi sử dụng cho quyết định học vụ. GPA, chuẩn đầu ra và thông tin xét duyệt vẫn cần API có thẩm quyền; hệ thống không tự cấp học bổng hoặc công nhận tốt nghiệp.
 
 Chạy bộ unit test tự động để kiểm tra toàn bộ pipeline:
 

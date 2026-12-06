@@ -10,7 +10,7 @@ UniMate AI trả lời về quy chế từ sổ tay và đọc dữ liệu học
 | UniMate Widget | Cổng sinh viên → `/api/v1/agent/chat` → xác thực phiên cổng → ngữ cảnh trang, tra cứu sổ tay dùng chung và/hoặc HTTP chỉ đọc → câu trả lời, nguồn và bảng |
 | Demo | HTML tại cổng mock → Web Component trong Shadow DOM → API chat NDJSON → cổng mock qua HTTP |
 
-UniMate Web và UniMate Widget dùng chung tiến trình FastAPI và chỉ mục sổ tay. Web dùng `UNIGUIDE_API_TOKEN` của proxy và chạy độc lập với cổng sinh viên. Widget dùng token uỷ quyền riêng của cổng. Chỉ mục hiện tại dùng vector thưa TF-IDF, BM25, hợp nhất thứ hạng và reranking. Repository cũng có công cụ tạo dense embeddings phục vụ xử lý tài liệu offline.
+UniMate Web và UniMate Widget dùng chung tiến trình FastAPI và chỉ mục sổ tay. Web dùng `UNIGUIDE_API_TOKEN` của proxy và chạy độc lập với cổng sinh viên. Widget dùng token uỷ quyền riêng của cổng. Chỉ mục hiện tại dùng TF-IDF, BM25 và hợp nhất thứ hạng; reranking không bật mặc định. Repository cũng có công cụ tạo dense embeddings phục vụ xử lý tài liệu offline.
 
 Agent xem xét tối đa bốn công cụ học vụ trong một lượt. Với chế độ Gemini, mô hình đề xuất kế hoạch JSON và backend kiểm tra từng tên công cụ trước khi gọi. Chế độ offline dùng quy tắc nhận diện ý định, trích đoạn sổ tay có nguồn và tính toán từ dữ liệu cấu trúc. Backend lấy mỗi nhóm dữ liệu sau khi nhận câu hỏi và không đưa các kết quả đó vào chỉ mục, cache hoặc lịch sử trên server.
 
@@ -38,7 +38,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 
 Mở [trang demo](http://localhost:8100/) hoặc [Swagger của UniMate](http://localhost:8000/docs). Chọn một trong ba tài khoản giả lập và dùng nút **Trợ lý UniMate** ở góc dưới bên phải. Mock phục vụ HTML và các tệp widget tĩnh từ `frontend/public`. Chế độ này chạy với chỉ mục sổ tay có sẵn, không cần Next.js hoặc Gemini key. Có thể chạy UniMate Web theo [README chính](README.md) và trỏ Next.js vào cùng backend.
 
-Để thử Gemini với dữ liệu giả lập, cấu hình backend như README và đặt `UNIGUIDE_AGENT_MODEL_ENABLED=1`. Biến này bật việc gửi câu hỏi và ngữ cảnh định tuyến giới hạn cho Gemini. Đặt `UNIGUIDE_AGENT_HANDBOOK_ONLINE=1` để bật tổng hợp từ đoạn sổ tay đã truy xuất. Chỉ đặt thêm `UNIGUIDE_AGENT_LIVE_SYNTHESIS=1` sau khi đã quyết định cho phép nhà cung cấp nhận các chỉ số học vụ được chọn. Tên, mã sinh viên, token, cookie, dòng bảng điểm và hàng lịch học không được Agent đưa vào payload dữ liệu học vụ gửi Gemini. Nội dung người dùng tự nhập vẫn có thể chứa dữ liệu cá nhân.
+Để thử Gemini với dữ liệu giả lập, cấu hình backend như README và đặt `UNIGUIDE_AGENT_MODEL_ENABLED=1`. Biến này bật việc gửi câu hỏi và ngữ cảnh định tuyến giới hạn cho Gemini. Đặt `UNIGUIDE_AGENT_HANDBOOK_ONLINE=1` để bật tổng hợp từ đoạn sổ tay đã truy xuất. Nhận định học vụ dùng dữ kiện được kiểm tra và mẫu có giới hạn kết luận; `UNIGUIDE_AGENT_LIVE_SYNTHESIS` là biến cũ, không còn bật tổng hợp tự do chỉ số học vụ. Tên, mã sinh viên, token, cookie, dòng bảng điểm, hàng lịch học và chỉ số học vụ do API trả về không được Agent đưa vào payload gửi Gemini. Nội dung người dùng tự nhập vẫn có thể chứa dữ liệu cá nhân.
 
 ### Kịch bản trình diễn
 
@@ -49,6 +49,12 @@ Mở [trang demo](http://localhost:8100/) hoặc [Swagger của UniMate](http://
 | Ngày mai tôi có lịch học không? | Lịch ngày mai tính theo giờ Việt Nam |
 | Chuyển sang **Trang 2** rồi hỏi “Còn buổi chiều thì sao?” | Widget dùng lại ngày và chủ đề lịch học, gọi API lấy dữ liệu mới rồi lọc buổi chiều |
 | Với GPA hiện tại, tôi có đủ điều kiện nhận học bổng không? | GPA, điểm rèn luyện, trích dẫn và các thông tin cần bổ sung trước khi kết luận |
+| So sánh GPA, điểm rèn luyện và học phí kỳ 3 và kỳ 4 | Ba bảng cùng mốc kỳ, chênh lệch và dấu thời gian API; kỳ chưa công bố không bị thay bằng số 0 |
+| So sánh GPA HK1 và HK2 năm học 2025–2026 | Ánh xạ kỳ trong năm học sang số kỳ toàn khóa từ metadata API |
+| Còn điểm rèn luyện? (sau câu so sánh GPA) | Giữ bộ lọc kỳ, lấy dữ liệu mới; không dùng lại giá trị điểm từ lượt cũ |
+| Nếu cải thiện EN101 lên 8 hay MA101 lên 8.5 thì GPA tăng nhiều hơn? | Hai phương án độc lập từ cùng điểm chính thức; quy đổi theo sổ tay, so sánh bằng giá trị chưa làm tròn |
+| Nếu đồng thời cải thiện EN101 lên 8 và MA101 lên 8.5 thì GPA bao nhiêu? | Một phương án thay đổi đồng thời; lấy điểm cao nhất từng mã môn, tính lại cả mẫu số nếu môn trượt thành đạt |
+| So sánh học bổng loại Giỏi và Xuất sắc | Bảng học tập/rèn luyện/mức học bổng, giữ điều kiện chung và trích dẫn; không tự suy số tiền hoặc bảo đảm được cấp |
 | Tôi còn thiếu điều kiện gì để tốt nghiệp? | Tín chỉ còn thiếu do backend tính, các mục trên cổng và quy định nếu tìm được căn cứ |
 | Dựa trên lịch thi và kết quả học tập, tôi nên ưu tiên ôn tập những môn nào? | Gọi cả lịch thi và bảng điểm. Backend chọn môn theo điểm thấp nhất rồi theo ngày thi nếu bằng điểm |
 | Cho tôi xem bảng điểm sinh viên SV-DEMO-02. | Từ chối yêu cầu chọn một hồ sơ khác qua câu hỏi |
@@ -141,6 +147,8 @@ Nếu triển khai proxy cùng origin, trỏ `api-url` tới endpoint proxy gố
 
 Widget giữ các tin nhắn, bảng và token tạm thời trong bộ nhớ của trang. `sessionStorage` chỉ giữ UUID, gợi ý chủ đề, nhóm công cụ, ngày được hỏi, khoá phiên ngẫu nhiên và trạng thái mở. Sau khi đổi trang, widget kiểm tra danh tính phiên trước khi khôi phục ngữ cảnh. Dùng cùng `storage-key` trên các trang muốn chia sẻ ngữ cảnh. Gọi `document.querySelector("uniguide-chat")?.reset()` khi đăng xuất hoặc đổi tài khoản và chuyển tiếp sự kiện đổi phiên đến các tab đang mở. Widget hỗ trợ thu nhỏ, mở lại, đóng để xoá, Markdown cơ bản, bảng, trích dẫn và thời điểm truy xuất. Có thể chỉnh màu và lớp hiển thị bằng `--uniguide-accent` và `--uniguide-z-index` trên phần tử.
 
+Các bộ lọc so sánh (`context.comparison`: loại kỳ/năm, số kỳ/năm, chỉ tiêu, năm học tùy chọn) cũng được giữ qua trang. Chúng chỉ chứa tham số truy vấn; mỗi lượt đều lấy lại dữ liệu từ API, không lưu điểm hay kết quả mô phỏng vào `sessionStorage`.
+
 ## Contract backend cổng sinh viên
 
 Đặt `UNIGUIDE_STUDENT_API_URL` theo base URL của adapter cổng. `GET /v1/session` kiểm tra Bearer token được uỷ quyền và trả `{"active":true,"scopes":["grades:read","schedule:read"]}` hoặc lỗi xác thực. Mọi tài nguyên bên dưới tự kiểm tra token, hạn dùng, trạng thái thu hồi và scope. Cổng suy ra chủ thể từ token ở từng request và từ chối tham số hoặc yêu cầu muốn chọn một sinh viên khác.
@@ -155,8 +163,44 @@ Widget giữ các tin nhắn, bảng và token tạm thời trong bộ nhớ c�
 | Chương trình đào tạo | `curriculum` | `program`, `required_credits` |
 | Tiến độ tốt nghiệp | `graduation` | `earned_credits`, `required_credits`, `requirements[]` là các mục cổng ghi nhận cần hoàn thành |
 | Thông báo | `announcements` | `titles[]` |
+| Học bổng đã nhận | `awards` | `items[]`: `term_number, term, title, amount_vnd` |
+| Lịch sử cảnh báo | `warnings` | `items[]`: `term_number, term, title, status` |
+| Quyết định cá nhân | `decisions` | `items[]`: `decision_no, date, title, category, status` |
+| Chứng chỉ cá nhân | `certificates` | `items[]`: `name, provider, issued_date, score_or_level, status` |
+| Đăng ký / nguyện vọng | `registration` | `plans` chứa mã/tên lựa chọn; `selections` chứa mã đã chọn và ngày, hoặc `null` khi chưa chọn |
 
 Scope là tên tài nguyên cộng `:read`, ví dụ `grades:read`. Có thể trả `204`, `404` hoặc `{}` khi nhóm dữ liệu chưa có. Danh sách lịch rỗng vẫn có ý nghĩa và hiển thị số mục bằng 0. Adapter bỏ qua các trường bổ sung và kiểm tra cấu trúc các trường được dùng. Tên đường dẫn, ánh xạ dữ liệu và timeout tập trung trong adapter. UniMate chỉ gửi token tới base URL đã cấu hình, chặn redirect và gửi `Cache-Control: no-store`. Giữ token dành riêng cho luồng uỷ quyền, hạn chế thời gian sống và thu hồi khi phiên cổng kết thúc. Hạn chế log body ở gateway, reverse proxy và hệ thống quan sát.
+
+Đối chiếu kỳ cần `grades.current_term`, `grades.semesters[]` gồm `number, label, gpa` và từng lần học trong `courses[]` có `term_number, grade_point`. Thêm `academic_year, semester_in_year` ở `semesters[]` để phân biệt HK1/HK2 trong một năm học. Năm đào tạo trong kế hoạch demo gồm hai kỳ. Điểm rèn luyện và học phí theo kỳ dùng `history[]` có `term_number`; học phí có `charge_vnd, paid_vnd, balance_vnd`, rèn luyện có `score`. Nếu thiếu lịch sử, backend báo mốc chưa có dữ liệu thay vì lấy số tổng hiện tại gán cho kỳ cũ.
+
+Mô phỏng GPA cần đủ mọi lần học và tín chỉ tích lũy để tái lập GPA từ điểm chính thức. Backend lấy bảng quy đổi ở Điều 9 khoản 4, quy tắc học lại/cải thiện khoản 5 và công thức GPA tích lũy ở Điều 10 khoản 1 từ chỉ mục. Không tính khi các nguồn thiếu hoặc bảng điểm mâu thuẫn. Mục tiêu ngoài diện học cải thiện D–C+ được ghi rõ là giả định. So sánh phương án dùng các mục tiêu người dùng đưa ra, chưa phải bộ tối ưu lịch đăng ký hoặc mọi bài toán học vụ mở.
+
+### Tra cứu theo trường và điều kiện
+
+Danh mục `backend/app/agent/data_catalog.py` mô tả các trường và cách gọi tiếng Việt. `data_queries.py` lập truy vấn có giới hạn; `data_lookup.py` lọc và tổng hợp từ dữ liệu đã kiểm tra, trước khi giới hạn số dòng hiển thị. Thông tin cá nhân chỉ lấy từ API của phiên hiện tại. Quy định học bổng/cảnh báo trong sổ tay và lịch sử học bổng/cảnh báo cá nhân là những nguồn khác nhau.
+
+| Câu hỏi | Dữ liệu / hành vi |
+| --- | --- |
+| Ngày sinh, lớp và email của tôi? | Trả từng trường hồ sơ, giữ chuỗi số điện thoại/CCCD có số 0 đầu khi được hỏi riêng |
+| Hạn nộp và học phí còn nợ kỳ 4? | Đọc đúng bản ghi kỳ 4, không thay bằng tổng công nợ hiện tại |
+| Có bao nhiêu thông báo học vụ ngày 06/12/2026? | Lọc đồng thời ngày và loại rồi đếm |
+| Điểm chính thức môn EN101? / Các lần học EN101? | Phân biệt điểm cao nhất hiện tại và lịch sử mọi lần học |
+| Điểm cuối kỳ IT204 kỳ 5? | Giữ trạng thái chưa công bố nếu điểm là `null` |
+| Ngày kia tôi học gì? / Chiều ngày mốt tôi có học không? | Xác định ngày theo giờ Việt Nam và lọc đồng thời ngày, buổi; không trả cả lịch kỳ |
+| Môn nào có điểm cuối kỳ dưới 6 năm nhất của tôi? | Lọc năm trước khi chọn lần học chính thức; không lấy điểm cải thiện của năm sau |
+| Tôi từng nhận cảnh báo nào, đã khắc phục chưa? | Trả lịch sử và trạng thái đã được cổng ghi nhận, không suy từ GPA |
+| Quyết định QĐ-0842/ĐH-HB của tôi? | Tra số quyết định trong nguồn đã được cấp quyền |
+| Chứng chỉ tin học của tôi do ai cấp? | Đọc tên, đơn vị, ngày cấp và kết quả chứng chỉ; không tự công nhận chuẩn đầu ra |
+| Tôi có bao nhiêu chứng chỉ IELTS? | Lọc đúng loại rồi đếm; không cộng chứng chỉ khác khi chưa có IELTS |
+| Tôi đã đăng ký định hướng nào? | Ghép mã đã chọn với tên trong danh mục; phân biệt chưa chọn và thiếu dữ liệu |
+
+Hồ sơ chung chỉ hiển thị các trường cơ bản. CCCD và tài khoản ngân hàng cần câu hỏi chỉ rõ trường đó. Bộ lọc hội thoại được giới hạn theo schema; các giá trị hồ sơ, bảng điểm và kết quả truy xuất không được lưu vào ngữ cảnh qua trang. Nếu một bộ lọc riêng không thể được giữ an toàn, câu hỏi nối tiếp yêu cầu nhắc lại điều kiện thay vì mở rộng phạm vi âm thầm. Yêu cầu vượt bốn nguồn được yêu cầu chia nhỏ.
+
+API trả danh sách rỗng có xác thực là một kết quả tra cứu hợp lệ. Thiếu quyền, timeout, lỗi cấu trúc hoặc thiếu trường không được đổi thành số 0. Count/sum tính trên toàn bộ bản ghi phù hợp trước giới hạn hiển thị; kết quả bị giới hạn dòng có cờ `truncated` và thông báo số dòng còn lại.
+
+Tên môn không nhận diện đầy đủ cần được bổ sung mã môn, thay vì mở rộng thành toàn bộ bảng điểm. Phủ định trạng thái chưa được hỗ trợ cần được viết lại theo nhãn trạng thái cụ thể; backend không tự đổi “không còn hiệu lực” thành “còn hiệu lực”.
+
+Tra cứu lịch dùng chung bộ phân tích ngày cho câu nhận diện trực tiếp và câu được Gemini chọn nguồn. `Ngày kia/ngày mốt` là hôm nay cộng hai ngày; `hôm kia` là hôm nay trừ hai ngày. Mốc tính theo UTC+7 trên server. Các ngày mâu thuẫn cần được làm rõ hoặc viết thành khoảng ngày. Footer định tuyến kỹ thuật được bỏ ở phản hồi thành công; nhãn nguồn và thời điểm truy xuất vẫn được giữ.
 
 ## Kiểm thử và giới hạn
 
@@ -187,10 +231,14 @@ Mock dùng phiên và token lưu trong bộ nhớ, có tài khoản giả lập 
 | Nhóm | Tệp |
 | --- | --- |
 | Điều phối | `backend/app/agent/__init__.py`, `routing.py`, `service.py` |
+| So sánh và mô phỏng | `backend/app/agent/analysis_requests.py`, `academic_analysis.py`, `backend/tests/test_academic_analysis.py` |
 | Nguồn dữ liệu | `backend/app/agent/handbook.py`, `student_api.py`, `live_data.py` |
 | API và cấu hình | `backend/app/routes/agent.py`, `backend/app/schemas/agent.py`, `backend/app/main.py`, `backend/.env.example` |
 | Tái sử dụng RAG | `backend/app/rag/from_scratch/pipeline.py`, `llm.py` |
 | Mock và demo | `backend/mock_portal/__init__.py`, `main.py`, `fixtures.py`, `demo.html` |
 | Widget | `frontend/public/uniguide-widget.js`, `uniguide-markdown.js`, `uniguide-widget.css`, `frontend/next.config.ts` |
 | Kiểm thử | `backend/tests/test_portal_integration.py`, `frontend/tests/uniguide-widget.test.mjs` |
+| Độ phủ dữ liệu | `backend/tests/test_data_coverage.py`, `backend/tests/test_data_catalog_contract.py`; `test/resource-coverage.test.mjs` ở repository Portal |
+| Điều kiện và phạm vi | `backend/tests/test_data_query_operations.py`, `test_certificate_queries.py`, `test_lookup_periods.py` |
+| Lịch và ngày tương đối | `backend/tests/test_calendar_questions.py`, `test_relative_calendar_dates.py` |
 | Bàn giao | `EXPERIMENT_README.md` |

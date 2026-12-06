@@ -18,7 +18,7 @@ from app.rag.from_scratch.pipeline import (
     build_index,
     chat_with_sources,
 )
-from app.rag.from_scratch.query_understanding import normalize_query
+from app.rag.from_scratch.query_understanding import is_personal_record_lookup, normalize_query
 from app.schemas.chat import ChatRequest, ChatResponse
 
 
@@ -101,7 +101,7 @@ async def chat_endpoint_with_deadline(request: ChatRequest) -> ChatResponse:
 
 
 def chat_endpoint(request: ChatRequest) -> ChatResponse:
-    if DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(request.question))):
+    if is_personal_record_lookup(request.question) or DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(request.question))):
         return ChatResponse(
             answer="UniMate Web không có quyền truy cập hồ sơ của bạn. "
             "Hãy mở Trợ lý UniMate trong cổng sinh viên sau khi đăng nhập để tra cứu dữ liệu cá nhân."

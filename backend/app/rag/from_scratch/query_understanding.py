@@ -68,13 +68,64 @@ _FOCUS_STOP_WORDS = {
     "nào", "nhà", "nhất", "nhiêu", "như",
     "những", "phải", "quy", "ra", "sao", "sinh", "sổ", "tay", "thế",
     "thì", "thủ", "thực", "tôi", "trình", "trong", "trường", "tự",
-    "tục", "viên", "và", "về", "với", "bước", "dẫn",
+    "tục", "viên", "và", "về", "với", "bước", "dẫn", "quá", "vui", "lòng", "giúp",
 }
 
 
 def normalize_query(query: str) -> str:
     normalized = unicodedata.normalize("NFC", query)
     return " ".join(normalized.split())
+
+
+def has_personal_reference(question: str) -> bool:
+    original = unicodedata.normalize("NFC", question).casefold()
+    if re.search(r"\b(tôi|mình|em|của bản thân|cá nhân)\b", original):
+        return True
+    folded = unicodedata.normalize("NFD", question.casefold().replace("đ", "d"))
+    text = "".join(c for c in folded if not unicodedata.combining(c))
+    return bool(re.search(
+        r"\b(?:toi(?! (?:thieu|da)\b)|minh|em|ca nhan|toi da (?:dong|nop|hoc|dat|hoan))\b", text,
+    ))
+
+
+def calendar_record_intents(question: str) -> tuple[str, ...]:
+    """Recognize event questions without treating study advice as a timetable."""
+    folded = unicodedata.normalize("NFD", question.casefold().replace("đ", "d"))
+    text = "".join(c for c in folded if not unicodedata.combining(c))
+    result = []
+    if re.search(r"lich hoc|thoi khoa bieu|phong hoc|gio hoc", text):
+        result.append("schedule")
+    if re.search(r"lich thi|phong thi|gio thi|ngay thi|thi mon", text):
+        result.append("exams")
+    temporal = bool(re.search(r"\b(?:hom|ngay|tuan|thang|mai|mot|buoi|sang|chieu)\b|\bthu\s+(?:hai|ba|tu|nam|sau|bay|[2-7])\b|chu nhat", text))
+    temporal = temporal or bool(re.search(r"\btối\s+(?:nay|mai|mốt|ngày|hôm|thứ)\b", question, re.I))
+    advice = bool(re.search(r"nen hoc|can hoc|de tot nghiep|ke hoach hoc|chuong trinh|dang ky hoc", text))
+    if temporal and not advice:
+        if re.search(r"\bhoc\s+(?:gi|(?:nhung |cac )?mon (?:gi|nao))\b|\bco\s+(?:hoc|tiet|lop)(?:\s+\w+){0,3}\s+(?:khong|nao)\b", text):
+            result.append("schedule")
+        if re.search(r"\bthi\s+(?:gi|(?:nhung |cac )?mon (?:gi|nao))\b|\bco\s+thi\s+khong\b", text):
+            result.append("exams")
+    return tuple(dict.fromkeys(result))
+
+
+def is_personal_record_lookup(question: str) -> bool:
+    """A handbook cannot establish the current contents of a student's record."""
+    if not has_personal_reference(question):
+        return False
+    folded = unicodedata.normalize("NFD", question.casefold().replace("đ", "d"))
+    text = "".join(c for c in folded if not unicodedata.combining(c))
+    if re.search(r"quy dinh|quy che|dieu kien|cach (?:tinh|xet)|nhu the nao|nen |co (?:duoc|the)|duoc (?:khong|chua)|thuoc (?:dien|doi tuong)", text):
+        return False
+    if calendar_record_intents(question):
+        return True
+    return bool(re.search(
+        r"\bgpa\b|bang diem|diem trung binh|no (?:mon|hoc phan)|lich hoc|lich thi|thoi khoa bieu|"
+        r"hoc phi|cong no|diem ren luyen|ho so|ma sinh vien|mssv|ngay sinh|lop sinh (?:hoat|vien)|"
+        r"email|so dien thoai|dia chi|cccd|can cuoc|tai khoan ngan hang|co van|"
+        r"quyet dinh|chung chi|da (?:chon|dang ky)|nguyen vong|"
+        r"(?:tung|da) (?:nhan|bi).*canh bao|(?:tung|da) nhan.*hoc bong|"
+        r"diem (?:mon|hoc phan|cuoi ky|giua ky|chuyen can)", text,
+    ))
 
 
 def lexical_terms(text: str) -> tuple[str, ...]:
