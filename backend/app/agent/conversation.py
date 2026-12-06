@@ -61,7 +61,9 @@ ACKNOWLEDGMENT = re.compile(
 
 META_FOLLOWUP = re.compile(
     r"\b(?:noi\s+ngan\s+gon|tom\s+tat(?:\s+lai|\s+ngan\s+gon)?|ngan\s+gon\s+lai|giai\s+thich\s+(?:ro|de\s+hieu)\s+hon|"
-    r"y\s+(?:ban|may)\s+la\s+(?:sao|gi)|hieu\s+roi|chua\s+hieu|noi\s+lai\s+xem|cu\s+the\s+hon)\b"
+    r"y\s+(?:ban|may)\s+la\s+(?:sao|gi)|hieu\s+roi|chua\s+hieu|noi\s+lai\s+xem|cu\s+the\s+hon|"
+    r"nho\s+(?:context|ngu\s+canh|lich\s+su|cau\s+truoc|cu|khong|k|ko)|"
+    r"(?:nay|luc\s+nay|vua\s+nay|truoc\s+do)\s+(?:toi|minh|em)\s+hoi\s+gi)\b"
 )
 
 CONVERSATIONAL_SYSTEM_PROMPT = """Bạn là UniMate — trợ lý học vụ AI thân thiện, tự nhiên dành cho sinh viên, sử dụng RAG trên Sổ tay sinh viên và kết nối dữ liệu Cổng sinh viên.
@@ -141,7 +143,7 @@ def needs_conversational_llm(question: str, history: list[dict[str, str]] | None
     tokens = normalized.split()
     if len(tokens) <= 2 and len(normalized) <= 12:
         return True
-    if history and META_FOLLOWUP.search(normalized):
+    if META_FOLLOWUP.search(normalized):
         return True
     return False
 
