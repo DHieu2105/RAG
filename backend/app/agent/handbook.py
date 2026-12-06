@@ -14,7 +14,6 @@ from app.rag.from_scratch.pipeline import (
     prepare_answer_context,
     retrieve_for_chat,
 )
-from app.rag.from_scratch.query_understanding import analyze_query
 from app.routes.chat import get_bm25_index, get_rag_index, get_retrieval_mode
 from app.schemas.chat import ChatResponse, ProcessingInfo
 

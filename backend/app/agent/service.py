@@ -123,6 +123,39 @@ def _status(plan: Plan, live: list[LiveResult], handbook: ChatResponse, has_page
 
 
 def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentResponse]:
+    if not agentic_enabled() or requests_another_student(request.question):
+        yield from _legacy_turn(request, api)
+        return
+    previous = request.context or ConversationContext()
+    meaning = interpret(request.question, previous)
+    # Scalar lookups and data classes that are outside the fixture grant stay local.
+    frame = analysis_request(meaning, previous)
+    compound = re.search(r"\b(?:vi sao|tai sao|so sanh|so voi|chenh lech|khac|thay doi|dong thoi)\b", fold(meaning.text))
+    if (frame and ((frame.operation == "lookup" and not compound) or frame.subject == "course_groups")) or meaning.intent in {"schedule", "training"}:
+        yield from _legacy_turn(request, api, permit_online=False)
+        return
+    package = request_package(request.question, previous, request.page_context, fixture=api.fixture_session)
+    if not package:
+        yield from _legacy_turn(request, api, permit_online=False)
+        return
+    yield {"type": "status", "stage": "routing"}
+    try:
+        yield from portal_turn(request, api, package)
+        return
+    except AgentFailure as error:
+        reason, planned, cached = error.reason, error.planner, error.live
+    for event in _legacy_turn(request, api, permit_online=False, cached=cached):
+        if isinstance(event, AgentResponse) and reason != "local_data_required":
+            event.processing = ProcessingInfo(planner_mode="gemini" if planned else "fallback", generation_mode="fallback",
+                                              model=configured_model(), planner_fallback_reason=None if planned else reason,
+                                              generation_fallback_reason=reason)
+            event.mode = "fallback"
+            event.fallback_reason = reason
+        yield event
+
+
+def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool = True,
+                 cached: dict[LiveTool, LiveResult] | None = None) -> Iterator[dict | AgentResponse]:
     previous = request.context or ConversationContext()
     raw_question = request.question
     conversation_id = str(request.conversation_id)
@@ -178,9 +211,12 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
                                     context=ConversationContext()))
         return
     yield {"type": "status", "stage": "retrieving", "groups": list(plan.tools), "handbook": plan.handbook,
-           "page": plan.page, "mode": plan.mode, "fallback_reason": plan.fallback_reason}
+           "page": plan.page, "mode": plan.mode, "fallback_reason": plan.fallback_reason, "focus": plan.focus}
     live = []
     if plan.tools:
+        def get(tool: LiveTool) -> LiveResult:
+            return reproject_live(cached[tool], plan) if cached and tool in cached else read_live(api, tool, plan)
+
         with ThreadPoolExecutor(max_workers=len(plan.tools)) as pool:
             live = list(pool.map(lambda tool: read_live(api, tool, plan), plan.tools))
     if plan.lookups:
@@ -221,7 +257,8 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         chunks, handbook_error = [], True
     yield {"type": "status", "stage": "analyzing"}
     handbook = (
-        answer_handbook(policy_question, chunks, deadline=handbook_deadline)
+        answer_handbook(policy_question, chunks, deadline=handbook_deadline,
+                        permit_online=permit_online and not (plan.tools or plan.page))
         if plan.handbook else ChatResponse(answer="")
     )
     if handbook_error:
@@ -232,6 +269,7 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         classification_question = "Quy định xếp loại học lực theo điểm trung bình tích lũy như thế nào?"
         classification = answer_handbook(
             classification_question, search_student_handbook(classification_question), deadline=handbook_deadline,
+            permit_online=permit_online and not (plan.tools or plan.page),
         )
         if classification.sources:
             handbook.answer += f"\n\n{classification.answer}"
@@ -293,11 +331,14 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
             if item.source.status != "ok" else f"- {item.summary or f'{item.source.label} có trong bảng bên dưới.'}"
             for item in live
         ]
-        sections.append("### Dữ liệu cổng sinh viên\n\n" + "\n".join(summaries))
+        if len(live) == 1 and not handbook.answer and not sections and live[0].summary:
+            sections.append(live[0].summary)
+        else:
+            sections.append("### Dữ liệu cổng sinh viên\n\n" + "\n".join(summaries))
     if handbook.answer:
         sections.append(f"### Sổ tay sinh viên\n\n{handbook.answer}" if live else handbook.answer)
     if live:
-        advice = _recommend(request.question, plan, live, handbook)
+        advice = _recommend(plan.query, plan, live, handbook)
         if advice:
             sections.append(advice)
     processing = handbook.processing or ProcessingInfo()

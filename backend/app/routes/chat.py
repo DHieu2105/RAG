@@ -19,6 +19,7 @@ from app.agent.understanding import rewrite
 from app.deadline import run_before_deadline
 from app.rag.from_scratch.bm25 import build_bm25_index
 from app.rag.from_scratch.index_store import INDEX_PATH, load_index, save_index
+from app.rag.from_scratch.policy_sections import policy_scope
 from app.rag.from_scratch.pipeline import (
     AnswerState,
     HYBRID_RETRIEVAL_MODE,
@@ -36,6 +37,14 @@ from app.schemas.chat import ChatRequest, ChatResponse, ChatSource, ProcessingIn
 rag_chat = chat_with_sources
 RETRIEVAL_MODE_ENV = "UNIGUIDE_RETRIEVAL_MODE"
 API_TOKEN_ENV = "UNIGUIDE_API_TOKEN"
+PORTAL_GUIDANCE = {
+    "term_courses": "Mình cần danh sách học phần đúng kỳ để trả lời. Mở UniMate trong cổng sinh viên để xem các môn đã học hoặc đang học.",
+    "term_grades": "Mở UniMate trong cổng sinh viên và chọn học kỳ bạn muốn xem. Ở đó mình có thể đối chiếu với bảng điểm mới nhất.",
+    "gpa_impact": "Để xác định môn kéo GPA xuống, mình cần điểm chính thức và số tín chỉ từng môn. Bạn có thể mở UniMate trong cổng sinh viên để mình phân tích.",
+    "grade_analysis": "Mình cần GPA của các học kỳ đã công bố để nhận xét xu hướng. Bạn có thể mở UniMate trong cổng sinh viên để mình xem cùng bạn.",
+    "exam_advice": "Mình cần lịch thi và kết quả từng môn để đề xuất thứ tự ôn. Bạn có thể mở UniMate trong cổng sinh viên để mình đối chiếu.",
+    "study_plan": "Mình cần tiến độ, môn tiên quyết và thời khóa biểu của bạn để lên kế hoạch. Bạn có thể mở UniMate trong cổng sinh viên để thực hiện.",
+}
 DIRECT_STUDENT_RECORD_REQUEST = re.compile(
     r"(?:cho (?:toi|minh|em) (?:xem|biet) |xem )?"
     r"(?:ma sinh vien|mssv|ho so(?: sinh vien)?|gpa(?: tich luy)?|bang diem|lich hoc|"

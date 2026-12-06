@@ -160,11 +160,16 @@ test("persists comparison filters across pages and strips student values", async
 test("opens, minimizes, restores context on a new page and clears on close or identity change", async (t) => {
   storage.clear();
   const bodies = [];
+  const context = {
+    tools: ["get_student_schedule"], handbook_topic: null, schedule_date: "2026-12-02",
+    intent: "schedule", term: 3, academic_year: "2026-2027", semester_in_year: 1,
+    week_start: "2026-11-30", sources: ["portal"],
+  };
   const events = [
     { type: "status", stage: "retrieving" },
     { type: "status", stage: "analyzing" },
     { type: "result", data: {
-      answer: "**Thông tin riêng tư**", context: { tools: ["get_student_schedule"], schedule_date: "2026-12-02", grades: [8.9] },
+      answer: "**Thông tin riêng tư**", context: { ...context, grades: [8.9] },
       tables: [{ title: "Lịch học", columns: ["Học phần", "Giờ"], rows: [["Cơ sở dữ liệu", "08:00"]] }],
       sources: [{ article: 12, page_start: 20 }],
     } },
@@ -204,9 +209,7 @@ test("opens, minimizes, restores context on a new page and clears on close or id
   get(next, "form").onsubmit(new Event("submit"));
   await setImmediate();
   assert.equal(bodies[1].conversation_id, bodies[0].conversation_id);
-  assert.deepEqual(bodies[1].context, {
-    tools: ["get_student_schedule"], handbook_topic: null, schedule_date: "2026-12-02",
-  });
+  assert.deepEqual(bodies[1].context, context);
   next.disconnectedCallback();
 
   const other = await connect("session-b");

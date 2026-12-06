@@ -785,7 +785,7 @@ def _filter_supporting_sources(results: list[dict], answer: str) -> list[dict]:
             is_supported = False
             if matched_cite:
                 # Even with explicit citation, chunk must contain semantic evidence and consistent numbers
-                if num_ok and overlap >= 2 and sent_overlap >= 1:
+                if num_ok and overlap >= 2 and overlap / max(1, len(claim_tokens)) >= 0.45 and sent_overlap >= 1:
                     is_supported = True
             else:
                 # Without explicit citation, require stronger lexical/shingle support

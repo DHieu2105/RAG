@@ -31,6 +31,21 @@ const LOOKUP_FILTER_VALUES = new Set([
 ]);
 const LOOKUP_VIEWS = new Set(["records", "options", "standards", "semesters", "missing_required"]);
 
+const CONTEXT_INTENTS = new Set([
+  "term_courses", "term_grades", "course_review", "grade_analysis", "grade_summary",
+  "gpa_impact", "gpa_projection", "improvement", "exam_advice", "scholarship",
+  "graduation", "diploma", "training", "schedule", "exams", "policy", "study_plan",
+  "course_history", "failure_scenario", "improvement_options", "grade_weakness",
+  "academic_analysis",
+]);
+const TERM_REFERENCES = new Set(["previous", "current", "next", "page", "previous_reference"]);
+const CONTEXT_SOURCES = new Set(["handbook", "portal", "page", "calculation"]);
+const GRADE_LETTERS = new Set(["A+", "A", "B+", "B", "C+", "C", "D+", "D", "F+", "F"]);
+
+function boundedInteger(value, maximum) {
+  return Number.isInteger(value) && value > 0 && value <= maximum;
+}
+
 function safeContext(value) {
   if (!value || typeof value !== "object") return null;
   const context = {
@@ -100,6 +115,16 @@ function apiUrl(value) {
   return url;
 }
 
+function handbookLabel(source) {
+  return [
+    source.article_title || source.chapter_title || source.part_title || "Sổ tay sinh viên",
+    source.article != null && "Điều " + source.article,
+    source.clauses?.length && "Khoản " + source.clauses.join(", "),
+    source.page_start != null && "Trang " + source.page_start +
+      (source.page_end && source.page_end !== source.page_start ? "–" + source.page_end : ""),
+  ].filter(Boolean).join(" · ");
+}
+
 function sourceDetails(data) {
   const details = document.createDocumentFragment();
   if (data.page_source) {
@@ -111,34 +136,39 @@ function sourceDetails(data) {
   if (data.sources?.length) {
     const handbook = element("details");
     handbook.append(element("summary", "Trích dẫn sổ tay"));
-    const list = element("ul");
     for (const source of data.sources) {
-      const scope = [
-        source.article != null && "Điều " + source.article,
-        source.clauses?.length && "Khoản " + source.clauses.join(", "),
-        source.page_start != null && "Trang " + source.page_start +
-          (source.page_end && source.page_end !== source.page_start ? "–" + source.page_end : ""),
-      ].filter(Boolean);
-      const item = element("li", [source.article_title || source.chapter_title || source.part_title, ...scope].filter(Boolean).join(" · ") || "Sổ tay sinh viên");
-      for (const evidence of source.evidence ?? []) item.append(element("p", evidence));
-      list.append(item);
+      handbook.append(element("p", handbookLabel(source)));
+      for (const evidence of source.evidence ?? []) handbook.append(element("p", evidence));
     }
-    handbook.append(list);
     details.append(handbook);
   }
   if (data.live_sources?.length) {
     const portal = element("details");
     portal.append(element("summary", "Nguồn dữ liệu cổng sinh viên"));
-    const list = element("ul");
     for (const source of data.live_sources) {
       const stamp = new Date(source.retrieved_at);
       const time = source.retrieved_at && Number.isFinite(stamp.getTime()) ? " · " + SOURCE_DATE.format(stamp) : "";
-      list.append(element("li", source.label + (source.status === "ok" ? "" : " · Chưa có kết quả") + time));
+      portal.append(element("p", source.label + (source.status === "ok" ? "" : " · Chưa có kết quả") + time));
     }
-    portal.append(list);
     details.append(portal);
   }
   return details;
+}
+
+function copyResult(data, button) {
+  const text = [data.answer];
+  for (const table of [...(data.page_tables ?? []), ...(data.tables ?? [])]) {
+    if (table.rows.length) text.push([table.title, table.columns.join(" | "), ...table.rows.map(row => row.join(" | "))].join("\n"));
+  }
+  if (data.page_source) text.push("Trang đang xem · " + data.page_source.title);
+  if (data.sources?.length) text.push("Trích dẫn sổ tay\n" + data.sources.map(source =>
+    [handbookLabel(source), ...(source.evidence ?? [])].join("\n")).join("\n\n"));
+  if (data.live_sources?.length) text.push("Nguồn dữ liệu cổng sinh viên\n" + data.live_sources.map(source =>
+    source.label + (source.status === "ok" ? "" : " · Chưa có kết quả")).join("\n"));
+  return navigator.clipboard.writeText(text.join("\n\n")).then(
+    () => { button.textContent = "Đã sao chép"; },
+    () => { button.textContent = "Không sao chép được"; },
+  );
 }
 
 async function readReply(response, showStatus) {
