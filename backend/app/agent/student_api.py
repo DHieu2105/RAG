@@ -2,9 +2,12 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import hmac
 from http.client import HTTPException
 import json
 import os
+import re
+import secrets
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -70,9 +73,25 @@ class StudentAPI:
         # Live tool workers share the same deadline as session verification.
         self._turn_deadline = phase_deadline(TURN_TIMEOUT)
         self.scopes: frozenset[str] = frozenset()
+        fixture_key = os.getenv("UNIGUIDE_FIXTURE_SIGNING_KEY", "")
+        self._fixture_key = fixture_key.encode() if (
+            os.getenv("UNIGUIDE_AGENT_LIVE_SYNTHESIS") == "1" and base.scheme == "http"
+            and base.hostname == "127.0.0.1" and base.path in {"", "/"} and re.fullmatch(r"[a-f0-9]{64}", fixture_key)
+        ) else None
+        self._fixture_proofs: set[str] = set()
+
+    @property
+    def fixture_session(self) -> bool:
+        return "v1/session" in self._fixture_proofs
+
+    def verified_fixture(self, tools: tuple[LiveTool, ...]) -> bool:
+        return self.fixture_session and all(f"v1/me/{RESOURCES[tool].path}" in self._fixture_proofs for tool in tools)
 
     def _get(self, path: str) -> dict:
         headers = {"Authorization": f"Bearer {self._token}", "Accept": "application/json", "Cache-Control": "no-store"}
+        nonce = secrets.token_hex(16) if self._fixture_key else None
+        if nonce:
+            headers["X-UniMate-Fixture-Challenge"] = nonce
         if self._vercel_bypass:
             headers["x-vercel-protection-bypass"] = self._vercel_bypass
         request = Request(
@@ -84,10 +103,10 @@ class StudentAPI:
         def read_response(timeout):
             opener = build_opener(NoRedirects(), ProxyHandler({}))
             with opener.open(request, timeout=timeout) as response:
-                return response.read(512_001)
+                return response.read(512_001), response.headers.get("X-UniMate-Fixture-Proof", "")
 
         try:
-            body = run_upstream_before_deadline(read_response, deadline)
+            body, proof = run_upstream_before_deadline(read_response, deadline)
             if len(body) > 512_000:
                 raise PortalError("invalid_data")
             if not body:
@@ -97,6 +116,10 @@ class StudentAPI:
                 return {}
             if not isinstance(payload, dict):
                 raise PortalError("invalid_data")
+            if nonce and re.fullmatch(r"[a-f0-9]{64}", proof):
+                expected = hmac.digest(self._fixture_key, f"{nonce}\n/{path}\n".encode() + body, "sha256").hex()
+                if hmac.compare_digest(expected, proof):
+                    self._fixture_proofs.add(path)
             return payload
         except HTTPError as exc:
             status = {401: "unauthorized", 403: "forbidden", 404: "empty"}.get(exc.code, "unavailable")

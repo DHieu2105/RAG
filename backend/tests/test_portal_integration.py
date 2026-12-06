@@ -190,9 +190,7 @@ def test_live_gpa_and_two_student_sessions(portal):
     assert "3.65/4" in first["answer"]
     assert "2.74/4" in second["answer"]
     assert first["live_sources"][0]["retrieved_at"]
-    assert first["tables"][0]["title"] == "Bảng điểm"
-    assert first["tables"][0]["columns"] == ["GPA tích lũy"]
-    assert first["tables"][0]["rows"] == [["3.65/4"]]
+    assert not first["tables"] and not second["tables"]
 
 
 def test_schedule_and_follow_up_restoring_only_context(portal):

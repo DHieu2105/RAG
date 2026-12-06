@@ -33,12 +33,59 @@ class HandbookTopic(StrEnum):
     WARNING = "cảnh báo kết quả học tập"
 
 
+ConversationIntent = Literal[
+    "term_courses", "term_grades", "course_review", "grade_analysis", "grade_summary",
+    "gpa_impact", "gpa_projection", "improvement", "exam_advice", "scholarship",
+    "graduation", "diploma", "training", "schedule", "exams", "policy", "study_plan",
+    "course_history", "failure_scenario", "improvement_options", "grade_weakness",
+    "academic_analysis",
+]
+TermReference = Literal["previous", "current", "next", "page", "previous_reference"]
+SourceKind = Literal["handbook", "portal", "page", "calculation"]
+
+
+class AcademicAssumptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    new_credits: Annotated[int, Field(ge=1, le=180)] | None = None
+    grade_letter: Literal["A+", "A", "B+", "B", "C+", "C", "D+", "D", "F+", "F"] | None = None
+    target_class: Literal["good", "excellent"] | None = None
+    target_gpa: Annotated[float, Field(ge=0, le=4)] | None = None
+    failure_count: Annotated[int, Field(ge=1, le=20)] | None = None
+    goal: Literal["on_time", "gpa"] | None = None
+
+
+class AnalysisRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    subject: Literal["gpa", "course_groups", "score_change"]
+    operation: Literal["lookup", "compare", "rank", "plan"]
+    measure: Literal["semester", "year", "cumulative", "area", "curriculum_kind", "score_gain"] | None = None
+    attempt_filter: Literal["prior_failure", "any_repeat"] | None = None
+    order: Literal["highest", "lowest"] | None = None
+    improvement_limit: Annotated[int, Field(ge=0, le=10)] | None = None
+    limit_requested: bool = False
+    priority: Literal["graduation_progress"] | None = None
+
+
 class ConversationContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tools: list[LiveTool] = Field(default_factory=list, max_length=4)
     handbook_topic: HandbookTopic | None = None
     schedule_date: date | None = None
+    week_start: date | None = None
+    intent: ConversationIntent | None = None
+    term: Annotated[int, Field(ge=1, le=40)] | None = None
+    term_reference: TermReference | None = None
+    academic_years: list[Annotated[int, Field(ge=1, le=20)]] = Field(default_factory=list, max_length=5)
+    academic_year: Annotated[str, Field(pattern=r"^\d{4}-\d{4}$")] | None = None
+    academic_year_reference: Literal["current", "previous"] | None = None
+    semester_in_year: Literal[1, 2] | None = None
+    course_code: Annotated[str, Field(pattern=r"^[A-Z]{2,8}-?\d{2,6}[A-Z]?$", max_length=16)] | None = None
+    assumptions: AcademicAssumptions | None = None
+    analysis: AnalysisRequest | None = None
+    sources: list[SourceKind] = Field(default_factory=list, max_length=4)
 
 
 class AgentRequest(BaseModel):

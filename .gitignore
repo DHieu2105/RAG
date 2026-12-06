@@ -4,13 +4,22 @@ node_modules/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.test-deps/
+coverage/
+.coverage
 .env
 .env.*
+.envrc
 !.env.example
 
 # Local runtime, hosting metadata and credentials
 .runtime/
 .vercel/
+logs/
+traces/
 *.log
 *.log.*
 *.pid

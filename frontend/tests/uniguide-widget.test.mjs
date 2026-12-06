@@ -100,11 +100,16 @@ test("renders Markdown tables and treats HTML and unsafe links as text", () => {
 test("opens, minimizes, restores context on a new page and clears on close or identity change", async (t) => {
   storage.clear();
   const bodies = [];
+  const context = {
+    tools: ["get_student_schedule"], handbook_topic: null, schedule_date: "2026-12-02",
+    intent: "schedule", term: 3, academic_year: "2026-2027", semester_in_year: 1,
+    week_start: "2026-11-30", sources: ["portal"],
+  };
   const events = [
     { type: "status", stage: "retrieving" },
     { type: "status", stage: "analyzing" },
     { type: "result", data: {
-      answer: "**Thông tin riêng tư**", context: { tools: ["get_student_schedule"], schedule_date: "2026-12-02", grades: [8.9] },
+      answer: "**Thông tin riêng tư**", context: { ...context, grades: [8.9] },
       tables: [{ title: "Lịch học", columns: ["Học phần", "Giờ"], rows: [["Cơ sở dữ liệu", "08:00"]] }],
       sources: [{ article: 12, page_start: 20 }],
     } },
@@ -144,9 +149,7 @@ test("opens, minimizes, restores context on a new page and clears on close or id
   get(next, "form").onsubmit(new Event("submit"));
   await setImmediate();
   assert.equal(bodies[1].conversation_id, bodies[0].conversation_id);
-  assert.deepEqual(bodies[1].context, {
-    tools: ["get_student_schedule"], handbook_topic: null, schedule_date: "2026-12-02",
-  });
+  assert.deepEqual(bodies[1].context, context);
   next.disconnectedCallback();
 
   const other = await connect("session-b");
@@ -163,4 +166,28 @@ test("opens, minimizes, restores context on a new page and clears on close or id
   assert.equal(storage.size, 0);
   assert.equal(get(other, "table"), undefined);
   other.disconnectedCallback();
+});
+
+test("preserves analysis operation, time scope and limits on follow-up", async (t) => {
+  storage.clear();
+  const bodies = [];
+  const analysis = {subject: "gpa", operation: "plan", improvement_limit: 0, limit_requested: true, priority: "graduation_progress"};
+  t.mock.method(globalThis, "fetch", async (_url, request) => {
+    bodies.push(JSON.parse(request.body));
+    return new Response(JSON.stringify({ type: "result", data: { answer: "Ưu tiên môn bắt buộc.", context: {
+      intent: "academic_analysis", academic_year_reference: "previous", term: 4,
+      analysis: { ...analysis, raw_evidence: "private text" },
+    } } }), { headers: { "Content-Type": "application/x-ndjson" } });
+  });
+  const widget = await connect("analysis-session");
+  get(widget, "button", "launcher").onclick();
+  for (const question of ["Nếu không học cải thiện thì sao?", "Thế ưu tiên đúng hạn?"]) {
+    get(widget, "textarea").value = question;
+    get(widget, "form").onsubmit(new Event("submit"));
+    await setImmediate();
+  }
+  assert.deepEqual(bodies[1].context.analysis, analysis);
+  assert.equal(bodies[1].context.academic_year_reference, "previous");
+  assert.equal(bodies[1].context.term, 4);
+  widget.disconnectedCallback();
 });

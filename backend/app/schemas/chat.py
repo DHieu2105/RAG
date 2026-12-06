@@ -1,5 +1,7 @@
 """Schemas for the chat API."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -33,8 +35,18 @@ class ChatSource(BaseModel):
     evidence: list[str] = Field(default_factory=list)
 
 
+class ProcessingInfo(BaseModel):
+    planner_mode: Literal["rules", "gemini", "fallback"] = "rules"
+    generation_mode: Literal["none", "local", "gemini", "fallback"] = "none"
+    model: str | None = None
+    planner_fallback_reason: str | None = None
+    generation_fallback_reason: str | None = None
+    failure_stage: Literal["retrieval", "generation", "citation"] | None = None
+
+
 class ChatResponse(BaseModel):
     """The answer returned by the RAG pipeline."""
 
     answer: str
     sources: list[ChatSource] = Field(default_factory=list)
+    processing: ProcessingInfo | None = None

@@ -6,6 +6,19 @@ import re
 from app.schemas.agent import PageContext, PageTable
 
 
+def single_visible_course(page: PageContext) -> str | None:
+    codes = set()
+    for table in page.tables:
+        columns = [column.casefold().strip() for column in table.columns]
+        if "mã hp" in columns:
+            index = columns.index("mã hp")
+            if table.truncated:
+                return None
+            codes.update(row[index].upper() for row in table.rows if index < len(row))
+    code = next(iter(codes)) if len(codes) == 1 else ""
+    return code if re.fullmatch(r"[A-Z]{2,8}-?\d{2,6}[A-Z]?", code) else None
+
+
 def _text(value: str) -> str:
     # Use in prose only. Tables are returned as text cells to the widget.
     return " ".join(re.sub(r"[*\[\]`<>|\\]", "", value).split())[:160]
