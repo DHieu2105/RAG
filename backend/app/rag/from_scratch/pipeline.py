@@ -367,8 +367,10 @@ def retrieve_for_chat(
         )
     else:
         active_bm25_index = bm25_index or build_bm25_index(chunks)
+        variants = generate_search_queries(question)
+        search_question = variants[1] if len(variants) > 1 else question
         results = ask_hybrid(
-            question,
+            search_question,
             chunks,
             vectorizer,
             document_vectors,
@@ -889,7 +891,10 @@ def chat_with_sources(
     if public_only:
         from .policy_sections import guide_context, policy_scopes
         if not guide_context(question, chunks) and not policy_scopes(question):
-            if not context_is_relevant(analyze_query(question), context_chunks, known_terms=vectorizer.vocabulary.keys()):
+            if not any(
+                context_is_relevant(analyze_query(v), context_chunks, known_terms=vectorizer.vocabulary.keys())
+                for v in generate_search_queries(question)
+            ):
                 return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, public_only)
 
     if DEBUG_RAG:

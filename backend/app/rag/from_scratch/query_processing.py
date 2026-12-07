@@ -16,7 +16,7 @@ def normalize_query(query: str) -> str:
 
 
 def _contains_phrase(query: str, phrase: str) -> bool:
-    return phrase.casefold() in query.casefold()
+    return bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", query, flags=re.IGNORECASE))
 
 
 def is_complete_list_question(question: str) -> bool:
@@ -31,7 +31,7 @@ def generate_answer_requirements(question: str) -> list[str]:
 
 def _replace_phrase(query: str, phrase: str, replacement: str) -> str:
     return re.sub(
-        re.escape(phrase),
+        rf"(?<!\w){re.escape(phrase)}(?!\w)",
         replacement,
         query,
         flags=re.IGNORECASE,
@@ -50,6 +50,12 @@ def _append_unique(queries: list[str], candidate: str) -> None:
 
 # Vocabulary-only rewrites; these never add answer facts or neighboring topics.
 _SEARCH_TERM_REPLACEMENTS = (
+    (("gpa",), "điểm trung bình tích lũy"),
+    (("đtb", "điểm tb"), "điểm trung bình"),
+    (("đrl",), "điểm rèn luyện"),
+    (("ctđt",), "chương trình đào tạo"),
+    (("rớt môn", "trượt môn", "tạch môn"), "học phần không đạt"),
+    (("cảnh báo học vụ",), "cảnh báo kết quả học tập"),
     (("đuổi học", "đuổi khỏi trường"), "buộc thôi học"),
     (("ra trường",), "tốt nghiệp"),
     (("đăng ký tín chỉ", "đăng ký học phần"), "đăng ký học"),

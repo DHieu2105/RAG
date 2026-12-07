@@ -62,13 +62,13 @@ _SCENARIO_DECISIONS = (
     "thuộc diện",
 )
 _FOCUS_STOP_WORDS = {
-    "ai", "bao", "các", "cần", "cho", "có", "của", "để", "điều",
-    "được", "em", "gì", "hay", "hiện", "khi", "không", "là", "làm",
-    "bị", "chính", "học", "hướng", "ít", "kỳ", "mình", "mấy", "mỗi",
-    "nào", "nhà", "nhất", "nhiêu", "như",
-    "những", "phải", "quy", "ra", "sao", "sinh", "sổ", "tay", "thế",
-    "thì", "thủ", "thực", "tôi", "trình", "trong", "trường", "tự",
-    "tục", "viên", "và", "về", "với", "bước", "dẫn", "quá", "vui", "lòng", "giúp",
+    "ai", "ạ", "bao", "bị", "bước", "các", "cách", "cần", "chính", "cho", "có", "của",
+    "dẫn", "dụ", "để", "điều", "được", "em", "gì", "giả", "giúp", "hay", "hiện", "học",
+    "hướng", "ít", "k", "khi", "không", "ko", "kỳ", "là", "làm", "lòng", "mà", "mấy",
+    "mình", "mỗi", "nào", "nhà", "nhất", "nhé", "nhỉ", "nhiêu", "như", "nhưng", "những",
+    "phải", "quá", "quy", "ra", "sao", "sinh", "sổ", "sử", "tay", "thế", "thì", "thử",
+    "thủ", "thực", "tôi", "trình", "trong", "trường", "tự", "tục", "với", "về", "vậy",
+    "ví", "viên", "và", "vui", "xem", "ý",
 }
 
 

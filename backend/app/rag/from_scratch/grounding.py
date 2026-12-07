@@ -446,7 +446,7 @@ def context_is_relevant(
         return False
     focus = set(analysis.focus_terms)
     if not focus:
-        return True
+        return False
 
     title_terms = set()
     for chunk in results:

@@ -14,6 +14,7 @@ from app.rag.from_scratch.pipeline import (
     prepare_answer_context,
     retrieve_for_chat,
 )
+from app.rag.from_scratch.query_processing import generate_search_queries
 from app.rag.from_scratch.query_understanding import analyze_query
 from app.routes.chat import get_bm25_index, get_rag_index, get_retrieval_mode
 from app.schemas.chat import ChatResponse, ProcessingInfo
@@ -32,7 +33,8 @@ def search_student_handbook(question: str) -> list[dict]:
         return []
     context = prepare_answer_context(cleaned, results, chunks)
     if context and not guide_context(cleaned, chunks) and not policy_scopes(cleaned):
-        if not context_is_relevant(analyze_query(cleaned), context, known_terms=vectorizer.vocabulary.keys()):
+        known = vectorizer.vocabulary.keys()
+        if not any(context_is_relevant(analyze_query(v), context, known_terms=known) for v in generate_search_queries(cleaned)):
             return []
     return context
 
@@ -62,8 +64,11 @@ def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None
     # Offline demo excerpts keep the original evidence and source metadata.
     if grounded_policy:
         return ChatResponse(**grounded_policy, processing=ProcessingInfo(generation_mode="local"))
-    analysis = analyze_query(question)
-    relevant = [chunk for chunk in chunks if context_is_relevant(analysis, [chunk])]
+    variants = generate_search_queries(question)
+    relevant = [
+        chunk for chunk in chunks
+        if any(context_is_relevant(analyze_query(v), [chunk]) for v in variants)
+    ]
     excerpts = []
     selected = []
     for chunk in relevant[:4]:

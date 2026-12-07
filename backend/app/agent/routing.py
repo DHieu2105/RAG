@@ -292,7 +292,16 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
             lookup = None
     if meaning.intent in {"exam_advice", "study_plan", "scholarship"}:
         lookup = None
-    if lookup and lookup.queries and all(q.tool in (LiveTool.GRADES, LiveTool.TRAINING, LiveTool.TUITION) for q in lookup.queries) and policy_section and not personal and not re.search(r"lich su|tung nhan|da nhan|tung bi|da bi|cac lan|moi lan|da duoc cap", normalized):
+    explicit_handbook_policy = bool(
+        not personal
+        and (
+            policy_section
+            or meaning.policy
+            or re.search(r"trong so tay|so tay sinh vien|cach (?:tinh|xet)|thang diem|quy dinh|quy che", normalized)
+        )
+        and not re.search(r"lich su|tung nhan|da nhan|tung bi|da bi|cac lan|moi lan|da duoc cap|cua (?:toi|minh|em)", normalized)
+    )
+    if lookup and lookup.queries and all(q.tool in (LiveTool.GRADES, LiveTool.TRAINING, LiveTool.TUITION) for q in lookup.queries) and explicit_handbook_policy:
         lookup = None
     page_only = bool(page and re.search(r"dang hien thi|tren man hinh|bang nay|mon dang hien thi|nhan xet.*dang xem", normalized))
     # Existing academic/page operations retain their verified calculations.
@@ -325,8 +334,20 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
     if not tools and re.search(r"chua qua|bi rot|da (?:tung )?truot|da hoc lai", normalized):
         tools = [LiveTool.GRADES]
     generic_policy = bool(meaning.intent == "policy" or (
-        not personal and meaning.intent not in INTENT_TOOLS and (policy_section or (policy and topic))
+        not personal and meaning.intent not in INTENT_TOOLS and (
+            policy_section
+            or (policy and topic)
+            or re.search(r"trong so tay|so tay sinh vien", normalized)
+        )
     ))
+    if not tools and not topic and not policy and not policy_section and not academic_view and not generic_policy:
+        if re.match(r"^(?:gia su|vi du|neu|con neu|vay thi|the thi|nhung ma|y minh la|thu xem)\b", normalized) and len(normalized.split()) <= 6:
+            return Plan(
+                (),
+                False,
+                None,
+                clarification="Bạn muốn giả sử tình huống cụ thể nào (ví dụ: môn nào, mấy tín chỉ, hoặc mức điểm dự kiến bao nhiêu)? Hãy nêu rõ để mình tính và đối chiếu quy chế giúp nhé.",
+            )
     if generic_policy:
         tools = []
     if LiveTool.GRADUATION in tools and not (personal or comparative):
