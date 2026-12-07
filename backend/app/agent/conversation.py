@@ -11,7 +11,7 @@ from app.rag.from_scratch.llm import GEMINI_API_KEY, GeminiFailure, _ensure_env,
 
 MAX_CONVERSATIONS = 200
 MAX_HISTORY_MESSAGES = 12
-MAX_STORED_ANSWER_CHARS = 600
+MAX_STORED_ANSWER_CHARS = 2400
 _HISTORY_LOCK = Lock()
 _CONVERSATION_HISTORY: OrderedDict[str, list[dict[str, str]]] = OrderedDict()
 
@@ -60,10 +60,11 @@ ACKNOWLEDGMENT = re.compile(
 )
 
 META_FOLLOWUP = re.compile(
-    r"\b(?:noi\s+ngan\s+gon|tom\s+tat(?:\s+lai|\s+ngan\s+gon)?|ngan\s+gon\s+lai|giai\s+thich\s+(?:ro|de\s+hieu)\s+hon|"
+    r"\b(?:noi\s+ngan\s+gon|tom\s+tat(?:\s+lai|\s+ngan\s+gon)?|ngan\s+gon(?:\s+lai)?|rut\s+gon(?:\s+lai)?|"
+    r"ngan\s+lai|noi\s+gon|dai\s+qua|giai\s+thich\s+(?:ro|de\s+hieu|them|lai)?|"
     r"y\s+(?:ban|may)\s+la\s+(?:sao|gi)|hieu\s+roi|chua\s+hieu|noi\s+lai\s+xem|cu\s+the\s+hon|"
     r"nho\s+(?:context|ngu\s+canh|lich\s+su|cau\s+truoc|cu|khong|k|ko)|"
-    r"(?:nay|luc\s+nay|vua\s+nay|truoc\s+do)\s+(?:toi|minh|em)\s+hoi\s+gi)\b"
+    r"(?:nay|luc\s+nay|vua\s+nay|truoc\s+do)\s+(?:toi|minh|em|tao)\s+hoi\s+gi)\b"
 )
 
 CONVERSATIONAL_SYSTEM_PROMPT = """Bạn là UniMate — trợ lý học vụ AI thân thiện, tự nhiên dành cho sinh viên, sử dụng RAG trên Sổ tay sinh viên và kết nối dữ liệu Cổng sinh viên.
@@ -192,6 +193,42 @@ def conversational_reply(question: str, *, portal: bool = True) -> str | None:
     return None
 
 
+def _local_meta_followup_reply(question: str, history: list[dict[str, str]] | None) -> str | None:
+    """Summarize or recall the previous turn when Gemini is unavailable or disabled."""
+    if not history:
+        return None
+    folded_q = fold(question)
+    if not META_FOLLOWUP.search(folded_q):
+        return None
+    last_user = next((m["content"].strip() for m in reversed(history) if m.get("role") == "user" and m.get("content")), "")
+    last_assistant = next((m["content"].strip() for m in reversed(history) if m.get("role") == "assistant" and m.get("content")), "")
+    if not last_assistant and not last_user:
+        return None
+
+    if re.search(r"nho\s+(?:context|ngu\s+canh|lich\s+su|cau\s+truoc|cu)|hoi\s+gi", folded_q) and last_user:
+        preview = " ".join(last_assistant.split())[:220]
+        return f'Lúc nãy bạn vừa hỏi: "{last_user}".\n\nTóm tắt nội dung mình đã trả lời: {preview}{"..." if len(last_assistant) > 220 else ""}'
+
+    if not last_assistant:
+        return None
+    cleaned = re.sub(r"^\*\*Trích đoạn liên quan trong sổ tay\*\*\s*", "", last_assistant).strip()
+    raw_parts = re.split(r"(?:\n+|(?<=[.!?])\s+(?=[0-9]+\.|[-•]))", cleaned)
+    bullets: list[str] = []
+    for part in raw_parts:
+        line = " ".join(part.split()).strip(" -•*")
+        if len(line) < 12 or line.lower() in {"trích đoạn sổ tay", "trích dẫn sổ tay"}:
+            continue
+        if len(line) > 200:
+            line = line[:197].rsplit(" ", 1)[0] + "..."
+        bullets.append(f"- {line}")
+        if len(bullets) >= 4:
+            break
+    if not bullets:
+        short = " ".join(cleaned.split())[:280]
+        return f"**Tóm tắt ngắn gọn:**\n\n{short}{'...' if len(cleaned) > 280 else ''}"
+    return "**Tóm tắt ngắn gọn nội dung vừa rồi:**\n\n" + "\n".join(bullets)
+
+
 def conversational_llm_reply(
     question: str,
     history: list[dict[str, str]] | None = None,
@@ -205,6 +242,7 @@ def conversational_llm_reply(
     online_enabled = (
         os.getenv("UNIGUIDE_AGENT_MODEL_ENABLED", "0") == "1"
         or os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1"
+        or not portal
     )
     if has_key and online_enabled:
         scope_note = (
@@ -233,6 +271,8 @@ def conversational_llm_reply(
 
     if out_of_scope:
         return OUT_OF_SCOPE_ANSWER, "local"
+    if meta_fallback := _local_meta_followup_reply(question, history):
+        return meta_fallback, "local"
     if fallback := conversational_reply(question, portal=portal):
         return fallback, "local"
     tokens = fold(question).split()
