@@ -284,14 +284,19 @@ class UniGuideChat extends HTMLElement {
       id: "uniguide-panel", class: "panel", hidden: "", role: "dialog", "aria-labelledby": "uniguide-title",
     });
     const header = element("header");
+    const expand = element("button", "⤢", { type: "button", class: "icon-button", "aria-label": "Mở rộng khung trò chuyện", title: "Mở rộng / Thu gọn" });
     const minimize = element("button", "−", { type: "button", class: "icon-button", "aria-label": "Thu nhỏ", title: "Thu nhỏ" });
     const close = element("button", "×", { type: "button", class: "icon-button", "aria-label": "Đóng và xóa cuộc trò chuyện", title: "Đóng cuộc trò chuyện" });
     header.append(
       element("img", "", { src: LOGO_URL, alt: "", class: "brand-logo" }),
       element("strong", "UniMate AI", { id: "uniguide-title" }),
+      expand,
       minimize,
       close,
     );
+    const resizeNW = element("div", "", { class: "resize-handle resize-nw", "aria-hidden": "true", title: "Kéo để đổi kích thước" });
+    const resizeW = element("div", "", { class: "resize-handle resize-w", "aria-hidden": "true" });
+    const resizeN = element("div", "", { class: "resize-handle resize-n", "aria-hidden": "true" });
     this.#log = element("div", "", { class: "log", role: "log", "aria-label": "Hội thoại" });
     this.#status = element("p", "", { class: "status", role: "status" });
     this.#error = element("p", "", { class: "status error", role: "alert", hidden: "" });
@@ -301,7 +306,48 @@ class UniGuideChat extends HTMLElement {
     form.append(this.#input, this.#send);
     const feedback = element("div");
     feedback.append(this.#status, this.#error);
-    this.#panel.append(header, this.#log, feedback, form);
+    this.#panel.append(resizeNW, resizeW, resizeN, header, this.#log, feedback, form);
+
+    expand.onclick = () => {
+      if (this.#panel.style) {
+        this.#panel.style.removeProperty("--panel-w");
+        this.#panel.style.removeProperty("--panel-h");
+      }
+      const next = !this.#panel.classList?.toggle("is-expanded");
+      expand.textContent = this.#panel.classList?.contains("is-expanded") ? "⤡" : "⤢";
+      expand.setAttribute("aria-pressed", String(!next));
+    };
+
+    const bindResize = (handle, axis) => {
+      handle.addEventListener("pointerdown", (startEvent) => {
+        if (typeof this.#panel.getBoundingClientRect !== "function" || !this.#panel.style) return;
+        startEvent.preventDefault();
+        this.#panel.classList?.remove("is-expanded");
+        expand.textContent = "⤢";
+        const rect = this.#panel.getBoundingClientRect();
+        const startX = startEvent.clientX;
+        const startY = startEvent.clientY;
+        const onMove = (moveEvent) => {
+          if (axis === "both" || axis === "x") {
+            const nextW = Math.min(window.innerWidth - 24, Math.max(320, rect.width + (startX - moveEvent.clientX)));
+            this.#panel.style.setProperty("--panel-w", `${Math.round(nextW)}px`);
+          }
+          if (axis === "both" || axis === "y") {
+            const nextH = Math.min(window.innerHeight - 88, Math.max(300, rect.height + (startY - moveEvent.clientY)));
+            this.#panel.style.setProperty("--panel-h", `${Math.round(nextH)}px`);
+          }
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+    };
+    bindResize(resizeNW, "both");
+    bindResize(resizeW, "x");
+    bindResize(resizeN, "y");
     this.#launcher = element("button", "", {
       type: "button", class: "launcher", "aria-expanded": "false", "aria-controls": "uniguide-panel",
     });
