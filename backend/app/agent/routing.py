@@ -28,12 +28,12 @@ TOPICS = {
     HandbookTopic.GRADES: r"\bgpa\b|diem trung binh|thang diem|bang diem|xep loai|ket qua hoc tap",
 }
 TOOL_PATTERNS = {
-    LiveTool.PROFILE: r"ho so|thong tin ca nhan",
+    LiveTool.PROFILE: r"ho so(?!\s+(?:xu ly|ky luat|mien|giam|vay|minh chung|nhap hoc|sinh vien))|thong tin ca nhan",
     LiveTool.GRADES: r"\bgpa\b|bang diem|diem trung binh|ket qua hoc tap|tinh hinh hoc tap|mon.{0,20}(?:chua qua|chua dat|khong dat|bi rot|can cai thien)|cai thien.{0,20}mon|no (?:mon|hoc phan)|(?:chua qua|chua dat|khong dat|bi rot).{0,20}mon",
     LiveTool.SCHEDULE: r"lich hoc|thoi khoa bieu|co (?:lop|tiet|lich|hoc) (?:khong|nao)|hoc mon gi",
     LiveTool.EXAMS: r"lich thi|ngay thi|phong thi|on tap|thi mon gi",
     LiveTool.TUITION: r"hoc phi",
-    LiveTool.TRAINING: r"diem ren luyen",
+    LiveTool.TRAINING: r"diem ren luyen|\bdrl\b",
     LiveTool.CURRICULUM: r"chuong trinh dao tao|tin chi con thieu|tin chi.*tich luy",
     LiveTool.GRADUATION: r"tot nghiep",
     LiveTool.ANNOUNCEMENTS: r"thong bao",
@@ -292,16 +292,28 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
             lookup = None
     if meaning.intent in {"exam_advice", "study_plan", "scholarship"}:
         lookup = None
+    comparative_early = bool(re.search(
+        r"du dieu kien|dap ung|thuoc (?:dien|doi tuong)|co duoc.*(?:mien|giam|hoc bong|tot nghiep)|mien.*giam.*hoc phi",
+        normalized,
+    ))
     explicit_handbook_policy = bool(
         not personal
         and (
             policy_section
             or meaning.policy
-            or re.search(r"trong so tay|so tay sinh vien|cach (?:tinh|xet)|thang diem|quy dinh|quy che", normalized)
+            or re.search(
+                r"trong so tay|so tay sinh vien|cach (?:tinh|xet)|thang diem|quy dinh|quy che|"
+                r"bao nhieu|thi sao|the nao|gom nhung gi|xep loai|loai xuat sac|duoi \d|tren \d|"
+                r"can dat|co duoc|sinh vien bi|ho so xu ly|ky luat",
+                normalized,
+            )
         )
-        and not re.search(r"lich su|tung nhan|da nhan|tung bi|da bi|cac lan|moi lan|da duoc cap|cua (?:toi|minh|em)", normalized)
+        and not re.search(r"lich su|tung nhan|da nhan|tung bi|da bi|cac lan|moi lan|da duoc cap|cua (?:toi|minh|em)|hien tai|con no", normalized)
     )
-    if lookup and lookup.queries and all(q.tool in (LiveTool.GRADES, LiveTool.TRAINING, LiveTool.TUITION) for q in lookup.queries) and explicit_handbook_policy:
+    if lookup and lookup.queries and (
+        (all(q.tool in (LiveTool.GRADES, LiveTool.TRAINING, LiveTool.TUITION, LiveTool.PROFILE) for q in lookup.queries) and explicit_handbook_policy)
+        or (comparative_early and topic is not None)
+    ):
         lookup = None
     page_only = bool(page and re.search(r"dang hien thi|tren man hinh|bang nay|mon dang hien thi|nhan xet.*dang xem", normalized))
     # Existing academic/page operations retain their verified calculations.
@@ -337,6 +349,7 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
         not personal and meaning.intent not in INTENT_TOOLS and (
             policy_section
             or (policy and topic)
+            or explicit_handbook_policy
             or re.search(r"trong so tay|so tay sinh vien", normalized)
         )
     ))

@@ -62,15 +62,21 @@ _SCENARIO_DECISIONS = (
     "thuộc diện",
 )
 _FOCUS_STOP_WORDS = {
-    "ai", "ạ", "bao", "bị", "biết", "bước", "các", "cách", "cần", "chính", "cho", "có",
-    "của", "dẫn", "dụ", "đâu", "để", "điều", "định", "được", "em", "gì", "giả", "giúp",
-    "hay", "hiện", "hỏi", "học", "hướng", "ít", "k", "khi", "không", "ko", "kỳ", "là",
-    "làm", "lòng", "mà", "mấy", "mình", "mỗi", "nao", "nào", "nhà", "nhất", "nhé", "nhỉ",
-    "nhiêu", "nhu", "như", "nhưng", "những", "phải", "quá", "quy", "ra", "sao", "sinh",
-    "sổ", "sử", "tay", "the", "thế", "thì", "thử", "thủ", "thực", "tôi", "trình", "trong",
-    "trường", "tự", "tục", "với", "về", "vậy", "ví", "viên", "và", "vui", "xác", "xem", "ý",
+    "à", "ạ", "ai", "ấy", "bạn", "bao", "bảo", "bị", "biết", "bước", "các", "cách",
+    "cần", "cậu", "chắc", "chính", "cho", "chưa", "chứ", "có", "còn", "cỡ", "của",
+    "cũng", "cuốn", "cx", "dẫn", "dc", "dụ", "đa", "đag", "đang", "đâu", "đây", "đấy", "đc",
+    "để", "đi", "điều", "định", "đó", "được", "em", "gì", "giùm", "giúp", "hả", "hay",
+    "hen", "hiện", "hình", "hộ", "hỏi", "học", "hướng", "ít", "j", "k", "kh", "khg",
+    "khi", "khoảng", "không", "kia", "kiểu", "ko", "kỳ", "là", "làm", "lâu", "lòng",
+    "luôn", "mà", "mắc", "mày", "mấy", "mình", "mọi", "mỗi", "mới", "muốn", "nao", "nào",
+    "này", "nghen", "nghĩa", "người", "nha", "nhà", "nhất", "nhé", "nhỉ", "nhiêu", "nhở",
+    "nhớ", "nhu", "như", "nhưng", "những", "nói", "nữa", "ơi", "ôm", "phải", "quá", "quy",
+    "ra", "rồi", "sao", "sinh", "sổ", "tầm", "tao", "tay", "thắc", "the", "thế", "thì",
+    "thiểu", "thôi", "thử", "thủ", "thực", "tớ", "tôi", "tối", "trình", "trong", "trường", "tự", "tục",
+    "vậy", "về", "ví", "viên", "và", "với", "vs", "vừa", "vui", "xác", "xem", "xíu",
+    "xong", "ý",
 }
-_GRADE_LETTER_TOKENS = {"a", "b", "c", "d", "f"}
+_GRADE_LETTER_TOKENS = {"a", "b", "c", "d", "f", "i", "x", "r"}
 
 
 def normalize_query(query: str) -> str:
@@ -140,13 +146,12 @@ def _contains_any(text: str, markers: tuple[str, ...]) -> bool:
 
 
 def _focus_terms(question: str) -> tuple[str, ...]:
+    cleaned_question = re.sub(r"(?<!\w)giả\s+sử(?!\w)", " ", question, flags=re.IGNORECASE)
     ordered: list[str] = []
-    terms = lexical_terms(question)
+    terms = lexical_terms(cleaned_question)
+    has_grade_context = any(t in {"điểm", "diem", "chữ", "chu", "hạng", "hang", "loại", "loai", "mức", "muc"} for t in terms)
     for idx, term in enumerate(terms):
-        is_grade_letter = term in _GRADE_LETTER_TOKENS and (
-            (idx > 0 and terms[idx - 1] in {"điểm", "diem", "hạng", "hang", "loại", "loai", "mức", "muc"})
-            or (idx + 1 < len(terms) and terms[idx + 1] in {"điểm", "diem"})
-        )
+        is_grade_letter = term in _GRADE_LETTER_TOKENS and has_grade_context
         if (len(term) <= 1 and not is_grade_letter) or term in _FOCUS_STOP_WORDS or term.isdigit():
             continue
         if term not in ordered:
