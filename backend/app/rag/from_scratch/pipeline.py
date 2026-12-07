@@ -1076,7 +1076,7 @@ def answer_from_chat_context(
             return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, True)
         scoped = bool(grounded_policy or supplemental)
         from .query_understanding import QueryIntent
-        exhaustive = scoped or analyze_query(question).has_intent(QueryIntent.ENUMERATION)
+        exhaustive = analyze_query(question).has_intent(QueryIntent.ENUMERATION)
         requested = set(extra_scopes)
         requested.update(policy_scopes(question))
         missing = ()
