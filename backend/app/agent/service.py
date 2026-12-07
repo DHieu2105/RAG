@@ -269,7 +269,11 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
         handbook = ChatResponse(answer="Không thể tra cứu sổ tay lúc này. Chưa có căn cứ quy định để kết luận.")
     elif handbook.answer == NO_RELEVANT_DOCUMENT_ANSWER:
         handbook.answer = OUT_OF_SCOPE_ANSWER
-    if plan.topic == HandbookTopic.GRADUATION and any(
+    asks_classification_scale = bool(
+        plan.tools
+        or re.search(r"xep loai|thang diem|muc diem|\bgpa\b|bao nhieu diem|loai (?:xuat sac|gioi|kha|trung binh)", fold(policy_question))
+    )
+    if asks_classification_scale and plan.topic == HandbookTopic.GRADUATION and any(
         source.part == "2.1" and source.article == 15 and 3 in source.clauses for source in handbook.sources
     ):
         classification_question = "Quy định xếp loại học lực theo điểm trung bình tích lũy như thế nào?"
