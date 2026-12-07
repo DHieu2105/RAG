@@ -132,6 +132,13 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         return
     previous = request.context or ConversationContext()
     meaning = interpret(request.question, previous)
+    quick_plan = plan_question(request.question, previous, request.page_context, permit_model=False)
+    if quick_plan.clarification:
+        yield from _legacy_turn(request, api, permit_online=False)
+        return
+    if quick_plan.handbook and not quick_plan.tools and not quick_plan.page and not quick_plan.analysis:
+        yield from _legacy_turn(request, api, permit_online=True)
+        return
     # Scalar lookups and data classes that are outside the fixture grant stay local.
     frame = analysis_request(meaning, previous)
     compound = re.search(r"\b(?:vi sao|tai sao|so sanh|so voi|chenh lech|khac|thay doi|dong thoi)\b", fold(meaning.text))
@@ -148,7 +155,7 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         return
     except AgentFailure as error:
         reason, planned, cached = error.reason, error.planner, error.live
-    for event in _legacy_turn(request, api, permit_online=False, cached=cached):
+    for event in _legacy_turn(request, api, permit_online=(reason == "local_data_required"), cached=cached):
         if isinstance(event, AgentResponse) and reason != "local_data_required":
             event.processing = ProcessingInfo(planner_mode="gemini" if planned else "fallback", generation_mode="fallback",
                                               model=configured_model(), planner_fallback_reason=None if planned else reason,
