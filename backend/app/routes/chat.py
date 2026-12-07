@@ -16,6 +16,7 @@ from app.agent.conversation import (
 )
 from app.agent.routing import fold, requests_another_student
 from app.agent.understanding import rewrite
+from app.agent.web_context import resolve_handbook_question
 from app.deadline import run_before_deadline
 from app.rag.from_scratch.bm25 import build_bm25_index
 from app.rag.from_scratch.index_store import INDEX_PATH, load_index, save_index
@@ -148,14 +149,18 @@ def chat_endpoint(request: ChatRequest) -> ChatResponse:
     if requests_another_student(request.question):
         return ChatResponse(answer="Bạn chỉ có quyền truy xuất dữ liệu của tài khoản đang xác thực trong cổng sinh viên.")
     history = [message.model_dump() for message in request.history]
-    if needs_conversational_llm(request.question, history):
+    resolved_question = resolve_handbook_question(
+        strip_greeting_prefix(request.question) or request.question, history,
+    )
+    context_resolved = resolved_question != rewrite(strip_greeting_prefix(request.question) or request.question)
+    if not context_resolved and needs_conversational_llm(request.question, history):
         answer, gen_mode = conversational_llm_reply(request.question, history, portal=False)
         return ChatResponse(
             answer=answer,
             processing=ProcessingInfo(planner_mode="gemini" if gen_mode == "gemini" else "rules", generation_mode=gen_mode),
         )
 
-    question = rewrite(strip_greeting_prefix(request.question) or request.question)
+    question = resolved_question
     if is_personal_record_lookup(question) or DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(question))):
         return ChatResponse(answer=web_limit)
 
