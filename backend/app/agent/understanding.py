@@ -158,6 +158,8 @@ def interpret(text: str, previous: ConversationContext | None = None) -> Questio
         intent = "grade_weakness"
     elif grade and (has("neu", "du bao", "gia su", "uoc tinh", "len may", "thay doi") or (has("ky sau") and has("dat"))):
         intent = "gpa_projection"
+    elif grade and personal and has("vi sao", "tai sao", "sao", "thap", "tinh sai", "doi chieu"):
+        intent = "gpa_impact"
     elif grade and has("keo", "anh huong", "lam giam", "lam tut", "tac dong"):
         intent = "gpa_impact"
     elif grade and not has("ren luyen") and (personal or has("so sanh", "xu huong")) and has(

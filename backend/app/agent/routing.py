@@ -1,5 +1,6 @@
 """Select a bounded set of read-only tools and a handbook topic."""
 
+from app.agent.user_action import classify_action, current_request, school_policy
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -249,6 +250,16 @@ def _lookup_plan(lookup: LookupRequest, question: str, previous: ConversationCon
 
 
 def plan_question(question: str, previous: ConversationContext, page: PageContext | None = None, *, permit_model: bool = True) -> Plan:
+    question = current_request(question)
+    action = classify_action(question)
+    if action.action == "policy" and action.subject == "scholarship":
+        return Plan((), True, HandbookTopic.SCHOLARSHIP)
+    if school_policy(question):
+        return Plan((), True, HandbookTopic.GRADES if action.subject == "gpa" else None)
+    if action.action == "analyze" and action.subject == "gpa":
+        return Plan((LiveTool.GRADES,), False, None, analysis=AnalysisRequest("gpa_impact"), intent="gpa_impact")
+    if action.action == "explain":
+        return Plan((), True, HandbookTopic.GRADES if action.subject == "gpa" else None)
     meaning = interpret(question, previous)
     question = meaning.text
     normalized = fold(question)

@@ -1029,7 +1029,8 @@ def extractive_answer(question: str, context_chunks: list[dict]) -> dict | None:
     sources = _select_sources(relevant[:4])
     passages = []
     for source in sources:
-        evidence = "\n\n".join(source["evidence"])
+        from app.agent.answer_contract import focused_excerpt
+        evidence = "\n\n".join(focused_excerpt(question, item) for item in source["evidence"])
         source["claims"] = list(source["evidence"])
         location = [f"Phần {source['part']}"] if source.get("part") else []
         if source.get("article") is not None:

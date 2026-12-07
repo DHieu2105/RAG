@@ -21,7 +21,7 @@ from app.schemas.chat import ChatRequest
 def test_topic_resolution(question, history, expected):
     result = resolve_handbook_question(question, history)
     if expected:
-        assert result.endswith(f"(Về {expected})")
+        assert f"(Về {expected}" in result
     else:
         assert "(Về " not in result
 

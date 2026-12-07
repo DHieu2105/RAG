@@ -15,6 +15,8 @@ from app.agent.conversation import (
     strip_greeting_prefix,
 )
 from app.agent.routing import fold, requests_another_student
+from app.agent.web_context import clarify_handbook_question
+from app.agent.user_action import explanation, split_requests, current_request
 from app.agent.understanding import rewrite
 from app.agent.web_context import resolve_handbook_question
 from app.deadline import run_before_deadline
@@ -142,12 +144,36 @@ def _scope_sources(scope: Scope) -> list[ChatSource]:
 
 
 def chat_endpoint(request: ChatRequest) -> ChatResponse:
+    from app.agent.answer_contract import finalize_response
+    response = _chat_endpoint(request)
+    return finalize_response(request.question, response)
+
+
+def _chat_endpoint(request: ChatRequest) -> ChatResponse:
     web_limit = (
         "UniMate Web không có quyền truy cập hồ sơ của bạn. "
         "Hãy mở Trợ lý UniMate trong cổng sinh viên sau khi đăng nhập để tra cứu dữ liệu cá nhân."
     )
     if requests_another_student(request.question):
         return ChatResponse(answer="Bạn chỉ có quyền truy xuất dữ liệu của tài khoản đang xác thực trong cổng sinh viên.")
+    request = request.model_copy(update={"question": current_request(request.question)})
+    parts = split_requests(request.question)
+    if len(parts) > 1:
+        results = []
+        for part in parts:
+            try:
+                result = chat_endpoint(request.model_copy(update={"question": part}))
+            except Exception:
+                result = ChatResponse(answer="Chưa thể xác minh nội dung này lúc này.")
+            results.append(result)
+        return ChatResponse(
+            answer="\n\n".join(f"**{part}**\n{result.answer or 'Chưa đủ thông tin để trả lời phần này.'}" for part, result in zip(parts, results)),
+            sources=[source for result in results for source in result.sources],
+        )
+    if clarification := clarify_handbook_question(request.question, [m.model_dump() for m in request.history]):
+        return ChatResponse(answer=clarification)
+    if answer := explanation(request.question):
+        return ChatResponse(answer=answer, processing=ProcessingInfo(generation_mode="local"))
     history = [message.model_dump() for message in request.history]
     resolved_question = resolve_handbook_question(
         strip_greeting_prefix(request.question) or request.question, history,

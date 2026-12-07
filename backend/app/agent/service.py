@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Iterator
 import re
 
+from app.agent.user_action import explanation, split_requests, current_request
 from app.agent.agentic import AgentFailure, portal_turn
 from app.agent.agentic_input import enabled as agentic_enabled, request_package
 from app.agent.conversation import (
@@ -127,6 +128,47 @@ def _status(plan: Plan, live: list[LiveResult], handbook: ChatResponse, has_page
 
 
 def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentResponse]:
+    from app.agent.answer_contract import finalize_response
+    for event in _run_turn(request, api):
+        if isinstance(event, AgentResponse):
+            event = finalize_response(request.question, event)
+        yield event
+
+
+def _run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentResponse]:
+    if not requests_another_student(request.question):
+        request = request.model_copy(update={"question": current_request(request.question)})
+    previous = request.context or ConversationContext()
+    anchor = previous.model_copy(deep=True, update={"intent": None, "tools": [], "analysis": None, "lookup": None, "comparison": None, "assumptions": None})
+    parts = split_requests(request.question)
+    if len(parts) > 1 and not requests_another_student(request.question):
+        results = []
+        current_context = previous
+        for part in parts:
+            result = None
+            try:
+                for event in run_turn(request.model_copy(update={"question": part, "context": current_context}), api):
+                    if isinstance(event, AgentResponse):
+                        result = event
+                        if event.status in {"ok", "partial"}:
+                            current_context = event.context
+                    else:
+                        yield event
+            except Exception:
+                pass
+            results.append(result or AgentResponse(conversation_id=request.conversation_id,
+                query_type="knowledge", status="unavailable", answer="Chưa thể xác minh phần này lúc này."))
+        yield AgentResponse(conversation_id=request.conversation_id, query_type="hybrid",
+            status="ok" if all(r.status == "ok" for r in results) else "partial",
+            answer="\n\n".join(f"**{part}**\n{r.answer or 'Chưa đủ thông tin để trả lời phần này.'}" for part, r in zip(parts, results)),
+            sources=[s for r in results for s in r.sources],
+            live_sources=[s for r in results for s in r.live_sources],
+            tables=[t for r in results for t in r.tables], context=current_context)
+        return
+    if not requests_another_student(request.question) and (answer := explanation(request.question)):
+        yield AgentResponse(conversation_id=request.conversation_id, context=anchor,
+                            query_type="knowledge", status="ok", answer=answer, mode="offline")
+        return
     if not agentic_enabled() or requests_another_student(request.question):
         yield from _legacy_turn(request, api)
         return
@@ -199,6 +241,13 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
         return
     yield {"type": "status", "stage": "routing"}
     page = request.page_context
+    from app.agent.web_context import clarify_handbook_question, resolve_handbook_question
+    if clarification := clarify_handbook_question(request.question, history):
+        yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="knowledge",
+                                   status="insufficient_data", answer=clarification, context=previous))
+        return
+    resolved = resolve_handbook_question(request.question, history)
+    request = request.model_copy(update={"question": resolved})
     plan = plan_question(request.question, previous, page, permit_model=permit_online)
     if plan.conversational:
         answer, gen_mode = conversational_llm_reply(raw_question, history, portal=True)
