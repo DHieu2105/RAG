@@ -582,14 +582,20 @@ def synthesize_public(package: PublicEvidence, request_model, *, online: bool, f
             "configuration" if isinstance(error, ValueError) else "provider"
         )
         return finish(fast_answer, reason, "generation")
+    no_evidence_reply = {
+        "answer": "Sổ tay sinh viên không có thông tin xác nhận rõ ràng cho câu hỏi này. Bạn hãy nêu rõ hơn nội dung hoặc quy định cần tra cứu nhé.",
+        "sources": [],
+    }
     try:
         raw = re.sub(r"^\s*\x60{3}(?:json)?\s*|\s*\x60{3}\s*$", "", raw, flags=re.I)
         draft = Draft.model_validate_json(raw)
     except (ValueError, TypeError):
         refusal = re.search(r"\b(?:khong tim thay|khong co thong tin lien quan)\b", fold(raw)) if isinstance(raw, str) else None
-        return finish(fast_answer, "evidence_available" if refusal else "invalid_response", "generation")
+        if refusal:
+            return finish(no_evidence_reply)
+        return finish(fast_answer, "invalid_response", "generation")
     if not draft.claims:
-        return finish(fast_answer, "evidence_available", "generation")
+        return finish(no_evidence_reply)
     refs = {unit.key: unit for unit in package.units}
     verified = defaultdict(list)
     for claim in draft.claims:
@@ -598,7 +604,7 @@ def synthesize_public(package: PublicEvidence, request_model, *, online: bool, f
         if unit is not None and not offers_definition and _accepted(claim, unit):
             verified[unit.key].append(claim)
     if not verified:
-        return finish(fast_answer, "unsupported_claim", "citation")
+        return finish(no_evidence_reply)
     unconfirmed = sum(map(len, verified.values())) != len(draft.claims)
     missing_units = any(unit.required and not _complete(unit, verified[unit.key]) for unit in package.units)
     result = _render_public(package, verified, partial=draft.partial or unconfirmed)

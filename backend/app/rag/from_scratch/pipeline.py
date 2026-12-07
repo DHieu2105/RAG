@@ -918,6 +918,9 @@ def chat_with_sources(
             return fallback
         raise
     if not response["sources"]:
+        proc = response.get("processing") or {}
+        if proc.get("generation_mode") == "gemini":
+            return response
         return extractive_answer(question, context_chunks) or response
     return response
 

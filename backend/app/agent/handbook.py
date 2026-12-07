@@ -57,7 +57,7 @@ def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None
                 generated = ChatResponse(**answer_from_chat_context(
                     question, chunks, public_only=True, online=True,
                 ))
-            if generated.sources:
+            if generated.sources or (generated.processing and generated.processing.generation_mode == "gemini"):
                 return generated
             if generated.answer == NO_RELEVANT_DOCUMENT_ANSWER:
                 return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER,
