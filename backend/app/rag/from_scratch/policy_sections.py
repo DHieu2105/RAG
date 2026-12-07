@@ -172,40 +172,111 @@ def answer_policy_scope(scope: Scope, prepared: list[dict], question: str = "") 
     return _answer_scopes((scope,), prepared, question)
 
 
+def _focus_excerpt_for_question(question: str, raw_excerpt: str) -> str:
+    """Trim multi-tier or multi-clause policy dumps down to what the question actually asked."""
+    folded_q = _fold(question)
+    # 1. Focused single-tier scholarship query (when not comparing multiple tiers)
+    tiers = [("xuat sac", "Xuất sắc"), ("gioi", "Giỏi"), ("kha", "Khá")]
+    asked_tiers = [label for key, label in tiers if re.search(rf"\b{key}\b", folded_q)]
+    if "hoc bong" in folded_q and len(asked_tiers) == 1 and "so sanh" not in folded_q:
+        target = asked_tiers[0]
+        lines: list[str] = []
+        tier_match = re.search(
+            rf"\+\s*Mức học bổng loại\s+{re.escape(target)}\s*:[^+–-]+?(?=\s*(?:\+|-\s*Điều kiện|$))",
+            raw_excerpt,
+            re.IGNORECASE,
+        )
+        if tier_match:
+            lines.append(f"- {tier_match.group(0).lstrip('+ ').strip()}")
+        cond_match = re.search(
+            r"-\s*Điều kiện để sinh viên được xét cấp học bổng\s*:\s*(.+?)(?=\s*-\s*Điểm [Tt]rung bình chung|$)",
+            raw_excerpt,
+        )
+        if cond_match:
+            cond_parts = [p.strip(" +.") for p in re.split(r"\s*\+\s*", cond_match.group(1)) if p.strip()]
+            if cond_parts:
+                lines.append("- **Điều kiện chung xét cấp học bổng:**")
+                lines.extend(f"  - {part}" for part in cond_parts)
+        if lines:
+            return "\n".join(lines)
+
+    # 2. General clean formatting: split inline a., b., +, - markers onto readable lines
+    text = re.sub(r"\s+(?=[a-zđ][.)]\s+[A-ZÀ-ỸĐ])", "\n", raw_excerpt)
+    text = re.sub(r"\s+(?=[+\-]\s+[A-ZÀ-ỸĐ])", "\n  ", text)
+    split_lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(split_lines) > 1:
+        formatted = []
+        for idx, line in enumerate(split_lines):
+            if idx == 0 and not line.startswith(("-", "+")):
+                formatted.append(line)
+            elif line.startswith(("+", "-")):
+                formatted.append(f"  - {line.lstrip('+- ').strip()}")
+            else:
+                formatted.append(f"- {line}")
+        return "\n".join(formatted)
+    return raw_excerpt
+
+
+def _merge_overlapping_texts(parts: list[str]) -> str:
+    """Merge consecutive overlapping chunk texts without duplicating shared spans."""
+    if not parts:
+        return ""
+    merged = parts[0].strip()
+    for nxt in parts[1:]:
+        nxt = nxt.strip()
+        if not nxt or nxt in merged:
+            continue
+        max_k = min(len(merged), len(nxt), 300)
+        overlap = 0
+        for k in range(max_k, 15, -1):
+            if merged.endswith(nxt[:k]):
+                overlap = k
+                break
+        if overlap:
+            merged = merged + nxt[overlap:]
+        else:
+            merged = merged + "\n" + nxt
+    return merged
+
+
 def _answer_scopes(scopes: tuple[Scope, ...], prepared: list[dict], question: str = "") -> dict | None:
     if not scopes:
         return None
-    passages = []
-    sources = []
+    grouped: dict[Scope, list[tuple[dict, str, list[int]]]] = {scope: [] for scope in scopes}
     covered = {scope: set() for scope in scopes}
     for chunk in prepared:
         scope = next((item for item in scopes if item.matches(chunk)), None)
         if scope is None:
             continue
-        if not scope.matches(chunk) or not (excerpt := scope_excerpt(chunk, scope)):
+        if not (raw_excerpt := scope_excerpt(chunk, scope)):
             continue
         clauses = sorted(scope.clauses.intersection(chunk["clauses"]))
         covered[scope].update(clauses)
-        start, end = chunk.get("page_start"), chunk.get("page_end")
-        article = f", Điều {scope.article}" if scope.article is not None else ""
-        pages = f"{start}–{end}" if end and end != start else str(start)
-        raw_excerpt = scope_excerpt(chunk, scope)
-        split_lines = re.sub(r"\s+(?=[a-zđ][.)]\s+[A-ZÀ-ỸĐ])", "\n", raw_excerpt).splitlines()
-        if len(split_lines) > 1:
-            formatted = [split_lines[0].strip()] + [
-                f"- {line.strip()}" for line in split_lines[1:] if line.strip()
-            ]
-            excerpt = "\n".join(formatted)
-        else:
-            excerpt = raw_excerpt
-        passages.append(f"{excerpt}\n\n*(Phần {scope.part}{article}, khoản {', '.join(map(str, clauses))}, trang {pages})*")
-        source = {key: chunk.get(key) for key in ("part", "chapter", "article", "part_title", "chapter_title",
-                                                 "article_title", "page_start", "page_end")}
-        claims = [line.lstrip("- ").strip() for line in excerpt.splitlines() if line.strip()]
-        source.update(clauses=clauses, claims=claims or [raw_excerpt], evidence=[raw_excerpt])
-        sources.append(source)
+        grouped[scope].append((chunk, raw_excerpt, clauses))
     if any(not scope.clauses.issubset(covered[scope]) for scope in scopes):
         return None
+
+    passages = []
+    sources = []
+    for scope in scopes:
+        items = grouped[scope]
+        if not items:
+            continue
+        merged_raw = _merge_overlapping_texts([ex for _, ex, _ in items])
+        all_clauses = sorted({c for _, _, cl in items for c in cl})
+        starts = [ch.get("page_start") for ch, _, _ in items if ch.get("page_start") is not None]
+        ends = [ch.get("page_end") for ch, _, _ in items if ch.get("page_end") is not None]
+        start = min(starts) if starts else None
+        end = max(ends) if ends else start
+        article = f", Điều {scope.article}" if scope.article is not None else ""
+        pages = f"{start}–{end}" if end and end != start else str(start)
+        excerpt = _focus_excerpt_for_question(question, merged_raw) if question else merged_raw
+        passages.append(f"{excerpt}\n\n*(Phần {scope.part}{article}, khoản {', '.join(map(str, all_clauses))}, trang {pages})*")
+        first_chunk = items[0][0]
+        source = {key: first_chunk.get(key) for key in ("part", "chapter", "article", "part_title", "chapter_title", "article_title")}
+        claims = [line.lstrip("- ").strip() for line in excerpt.splitlines() if line.strip()]
+        source.update(page_start=start, page_end=end, clauses=all_clauses, claims=claims or [merged_raw], evidence=[merged_raw])
+        sources.append(source)
     comparison = scholarship_comparison(question, sources) if question else None
     return {"answer": comparison or "**Căn cứ sổ tay sinh viên**\n\n" + "\n\n".join(passages), "sources": sources}
 
