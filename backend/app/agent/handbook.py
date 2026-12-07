@@ -44,10 +44,14 @@ def answer_handbook(question: str, chunks: list[dict], *, deadline: float | None
     if not chunks:
         return ChatResponse(answer=NO_RELEVANT_DOCUMENT_ANSWER,
                             processing=ProcessingInfo(failure_stage="retrieval"))
+    handbook_online = os.getenv(
+        "UNIGUIDE_AGENT_HANDBOOK_ONLINE",
+        "1" if os.getenv("GEMINI_API_KEY") else "0",
+    ) == "1"
     grounded_policy = policy_answer(question, chunks)
-    if grounded_policy and not (permit_online and os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1"):
+    if grounded_policy and not (permit_online and handbook_online):
         return ChatResponse(**grounded_policy, processing=ProcessingInfo(generation_mode="local"))
-    if permit_online and os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1":
+    if permit_online and handbook_online:
         try:
             with deadline_scope(phase_deadline(14.0) if deadline is None else deadline):
                 generated = ChatResponse(**answer_from_chat_context(
