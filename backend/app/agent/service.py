@@ -140,7 +140,7 @@ def run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRes
         return
     package = request_package(request.question, previous, request.page_context, fixture=api.fixture_session)
     if not package:
-        yield from _legacy_turn(request, api, permit_online=False)
+        yield from _legacy_turn(request, api, permit_online=True)
         return
     yield {"type": "status", "stage": "routing"}
     try:

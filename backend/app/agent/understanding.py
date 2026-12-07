@@ -296,20 +296,6 @@ def public_question(text: str) -> str | None:
     if re.search(r"\b(?:nguoi khac|sinh vien khac|tai khoan)\b|"
                  r"\bcua\b(?!\s+(?:sinh vien|hoc phan|mon hoc|truong|chuong trinh)\b)", normalized):
         return None
-    stripped = re.sub(
-        r"\b(?:dieu|khoan|trang|phan)\s+\d{1,2}(?:\.\d{1,2})?\b|\bthang (?:diem )?(?:4|10)\b|\b(?:50|70|100)\s*%",
-        "", normalized,
-    )
-    stripped = re.sub(
-        r"\b(?:khuyen khich hoc tap|hoc bong chinh sach|ngoai le|giai thich|khac nhau|khac biet|"
-        r"buoc thoi hoc|cong nhan tot nghiep|chuan dau ra|hoc phan tien quyet|hoc phan hoc truoc|tom tat|"
-        r"(?:nhan|giao|bao ve) (?:hoc phan )?do an|hai viec|may lan|trong nam|xet bo sung|"
-        r"ha hang tot nghiep|(?:da )?du loai xuat sac|nguoi duoc cong nhan tin chi|"
-        r"dieu kien|giong nhau|khoi luong|nguong diem|toi thieu|toi da|nhung loai hoc bong|cac loai hoc bong|"
-        r"cong nhan tin chi|tin chi|trinh tu|dang ky|ket qua hoc tap|"
-        r"cai thien|so sanh|quy dinh|diem chinh thuc|chuyen doi tin chi|doi tuong)\b",
-        "", stripped,
-    )
-    if any(token not in PUBLIC_WORDS for token in re.findall(r"\w+", stripped)):
+    if re.search(r"\d{5,}|\b(?:cccd|cmnd|email|sdt|dien thoai|ngan hang|mat khau|password|token)\b", normalized):
         return None
     return text

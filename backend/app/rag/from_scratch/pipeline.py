@@ -943,10 +943,15 @@ def prepare_answer_context(question: str, results: list[dict], chunks: list[dict
 
 
 def extractive_handbook(question: str, chunks: list[dict]) -> dict:
-    """Return a small, verbatim evidence passage from an on-topic chunk."""
-    analysis = analyze_query(question)
+    """Return verbatim evidence passages from on-topic chunks (up to 3) for synthesis or fallback."""
+    analyses = [analyze_query(variant) for variant in generate_search_queries(question)]
+    passages: list[str] = []
+    selected_sources: list[dict] = []
     for chunk in chunks:
-        if not chunk.get("text") or not context_is_relevant(analysis, [chunk]):
+        if not chunk.get("text"):
+            continue
+        matched_analysis = next((a for a in analyses if context_is_relevant(a, [chunk])), None)
+        if matched_analysis is None:
             continue
         sources = _select_sources([chunk])
         if not sources or sources[0].get("page_start") is None:
@@ -956,7 +961,7 @@ def extractive_handbook(question: str, chunks: list[dict]) -> dict:
         sections = _clause_sections(text)
         if len(sections) > 1:
             focused = [(number, body) for number, body in sections.items()
-                       if context_is_relevant(analysis, [{**chunk, "text": body, "article_title": ""}])]
+                       if context_is_relevant(matched_analysis, [{**chunk, "text": body, "article_title": ""}])]
             if focused:
                 number, text = focused[0]
                 if number in source["clauses"]:
@@ -967,7 +972,16 @@ def extractive_handbook(question: str, chunks: list[dict]) -> dict:
             if limit:
                 text = (f"Mỗi học kỳ chính, bạn đăng ký từ **{limit[1]} đến {limit[2]} tín chỉ**. "
                         + limit[3][0].upper() + limit[3][1:])
-        return {"answer": text, "sources": sources}
+        if selected_sources and source.get("article") is not None:
+            top_article = selected_sources[0].get("article")
+            if top_article is not None and source.get("article") != top_article and len(selected_sources) >= 2:
+                continue
+        passages.append(text)
+        selected_sources.append(source)
+        if len(selected_sources) >= 3:
+            break
+    if selected_sources:
+        return {"answer": "\n\n".join(passages), "sources": selected_sources}
     return {"answer": NO_RELEVANT_DOCUMENT_ANSWER, "sources": []}
 
 
@@ -1061,7 +1075,8 @@ def answer_from_chat_context(
         if not sources:
             return _unavailable_handbook(NO_RELEVANT_DOCUMENT_ANSWER, True)
         scoped = bool(grounded_policy or supplemental)
-        exhaustive = scoped or analyze_query(question).requires_complete_coverage
+        from .query_understanding import QueryIntent
+        exhaustive = scoped or analyze_query(question).has_intent(QueryIntent.ENUMERATION)
         requested = set(extra_scopes)
         requested.update(policy_scopes(question))
         missing = ()
@@ -1074,7 +1089,8 @@ def answer_from_chat_context(
             missing = ("Mình xác minh được phần trên. Các đoạn sổ tay tìm được chưa bao phủ đủ các quy định liên quan.",)
         package = build_public_evidence(question, sources, scoped_policy=exhaustive, missing=missing)
         fast_answer = render_local_policy(package)
-        if fast_answer.pop("_direct_lookup", False):
+        is_direct = fast_answer.pop("_direct_lookup", False)
+        if is_direct and (not online or (len(package.units) == 1 and len(package.units[0].text) <= 280)):
             return fast_answer
         if not scoped and not exhaustive and not package.missing:
             fast_answer["answer"] = primary["answer"]
