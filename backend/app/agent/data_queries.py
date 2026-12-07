@@ -464,6 +464,8 @@ def parse_lookup(question: str, previous: LookupContext | None = None, *, calend
                            T.CERTIFICATES: ("name",), T.REGISTRATION: ("plan", "code", "name"),
                            T.WARNINGS: ("term_number", "title"), T.AWARDS: ("term_number", "title")}.get(tool, DEFAULTS[tool])
             fields = tuple(dict.fromkeys((*identifying, *fields)))
+            if set(fields) <= set(identifying):
+                fields = DEFAULTS[tool]
         fields = fields or DEFAULTS[tool]
         if view == 'missing_required':
             fields = tuple(dict.fromkeys(('code', 'course', *fields)))
