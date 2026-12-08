@@ -63,18 +63,19 @@ _SCENARIO_DECISIONS = (
 )
 _FOCUS_STOP_WORDS = {
     "à", "ạ", "ai", "ấy", "bạn", "bao", "bảo", "bị", "biết", "bước", "các", "cách",
-    "cần", "cậu", "chắc", "chính", "cho", "chưa", "chứ", "có", "còn", "cỡ", "của",
-    "cũng", "cuốn", "cx", "dẫn", "dc", "dụ", "đa", "đag", "đang", "đâu", "đây", "đấy", "đc",
-    "để", "đi", "điều", "định", "đó", "được", "em", "gì", "giùm", "giúp", "hả", "hay",
-    "hen", "hiện", "hình", "hộ", "hỏi", "học", "hướng", "ít", "j", "k", "kh", "khg",
-    "khi", "khoảng", "không", "kia", "kiểu", "ko", "kỳ", "là", "làm", "lâu", "lòng",
-    "luôn", "mà", "mắc", "mày", "mấy", "mình", "mọi", "mỗi", "mới", "muốn", "nao", "nào",
-    "này", "nghen", "nghĩa", "người", "nha", "nhà", "nhất", "nhé", "nhỉ", "nhiêu", "nhở",
-    "nhớ", "nhu", "như", "nhưng", "những", "nói", "nữa", "ơi", "ôm", "phải", "quá", "quy",
-    "ra", "rồi", "sao", "sinh", "sổ", "tầm", "tao", "tay", "thắc", "the", "thế", "thì",
-    "thiểu", "thôi", "thử", "thủ", "thực", "tớ", "tôi", "tối", "trình", "trong", "trường", "tự", "tục",
-    "vậy", "về", "ví", "viên", "và", "với", "vs", "vừa", "vui", "xác", "xem", "xíu",
-    "xong", "ý",
+    "cần", "càng", "cậu", "chắc", "chỉ", "chính", "cho", "chưa", "chứ", "có", "còn",
+    "cỡ", "của", "cũng", "cuốn", "cứu", "cx", "dẫn", "dc", "dụ", "đa", "đag", "đang",
+    "đầu", "đâu", "đây", "đấy", "đc", "để", "đi", "điều", "định", "đó", "được", "e",
+    "em", "gì", "giùm", "giúp", "hả", "hay", "hen", "hết", "hiện", "hình", "hộ", "hỏi",
+    "học", "hướng", "ít", "j", "k", "kéo", "kh", "khg", "khi", "khoảng", "không", "kia",
+    "kiểu", "ko", "kỳ", "là", "làm", "lâu", "lên", "liệu", "lòng", "luôn", "mà", "mắc",
+    "mày", "mấy", "mình", "mọi", "mỗi", "mới", "muốn", "nao", "nào", "này", "nghen",
+    "nghĩa", "người", "nha", "nhà", "nhất", "nhé", "nhỉ", "nhiêu", "nhở", "nhớ", "nhu",
+    "như", "nhưng", "những", "nói", "nữa", "ơi", "ôm", "phải", "quá", "quy", "ra", "rồi",
+    "sao", "sinh", "sổ", "tầm", "tao", "tay", "thắc", "the", "thế", "thêm", "thì",
+    "thiểu", "thôi", "thử", "thủ", "thực", "tớ", "tôi", "tối", "tốt", "trình", "trong",
+    "trường", "tự", "tục", "vậy", "về", "ví", "viên", "và", "với", "vs", "vừa", "vui",
+    "xác", "xem", "xíu", "xong", "xuống", "ý",
 }
 _GRADE_LETTER_TOKENS = {"a", "b", "c", "d", "f", "i", "x", "r"}
 
@@ -121,7 +122,11 @@ def is_personal_record_lookup(question: str) -> bool:
         return False
     folded = unicodedata.normalize("NFD", question.casefold().replace("đ", "d"))
     text = "".join(c for c in folded if not unicodedata.combining(c))
-    if re.search(r"quy dinh|quy che|dieu kien|cach (?:tinh|xet)|nhu the nao|nen |co (?:duoc|the)|duoc (?:khong|chua)|thuoc (?:dien|doi tuong)", text):
+    if re.search(
+        r"quy dinh|quy che|dieu kien|cach (?:tinh|xet)|nhu the nao|nen |co (?:duoc|the)|duoc (?:khong|chua)|thuoc (?:dien|doi tuong)|"
+        r"\bgpa\s*\d[.,]\d|con\s+\d+\s+tin\b|\b(?:cuu|keo|len)\s+(?:duoc\s+)?\d[.,]\d",
+        text,
+    ):
         return False
     if calendar_record_intents(question):
         return True
@@ -152,7 +157,7 @@ def _focus_terms(question: str) -> tuple[str, ...]:
     has_grade_context = any(t in {"điểm", "diem", "chữ", "chu", "hạng", "hang", "loại", "loai", "mức", "muc"} for t in terms)
     for idx, term in enumerate(terms):
         is_grade_letter = term in _GRADE_LETTER_TOKENS and has_grade_context
-        if (len(term) <= 1 and not is_grade_letter) or term in _FOCUS_STOP_WORDS or term.isdigit():
+        if (len(term) <= 1 and not is_grade_letter) or term in _FOCUS_STOP_WORDS or re.fullmatch(r"\d+(?:[.,]\d+)?", term):
             continue
         if term not in ordered:
             ordered.append(term)

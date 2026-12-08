@@ -241,7 +241,7 @@ def conversational_llm_reply(
     has_key = bool(os.getenv("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY)
     online_enabled = (
         os.getenv("UNIGUIDE_AGENT_MODEL_ENABLED", "0") == "1"
-        or os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "0") == "1"
+        or os.getenv("UNIGUIDE_AGENT_HANDBOOK_ONLINE", "1" if has_key else "0") == "1"
         or not portal
     )
     if has_key and online_enabled:
@@ -282,3 +282,48 @@ def conversational_llm_reply(
         f"Mình chưa hiểu rõ ý bạn khi nhắn \"{question.strip()}\". "
         "Bạn muốn tra cứu quy chế trong Sổ tay sinh viên hay kiểm tra thông tin học vụ cá nhân (GPA, lịch học, lịch thi, học phí) nhỉ?"
     ), "local"
+
+
+_CONTEXT_RESOLVER_PROMPT = """Bạn là bộ phân tích ngữ cảnh hội thoại thông minh của UniMate AI (trợ lý học vụ dùng RAG Sổ tay sinh viên + API Cổng sinh viên).
+Dựa vào lịch sử hội thoại trước đó và trạng thái ngữ cảnh hiện tại, hãy phân loại tin nhắn mới nhất của sinh viên thành ĐÚNG 1 JSON object:
+- Nếu câu hỏi có thể trả lời TRỰC TIẾP từ thông tin đã có sẵn trong lịch sử (ví dụ: hỏi chi tiết về lịch vừa liệt kê, nhờ tóm tắt, giải thích dễ hiểu hơn, hỏi lại ý vừa nói) HOẶC câu nhắn quá mơ hồ cần hỏi lại cho rõ ý:
+  {"action": "direct", "answer": "<câu trả lời tiếng Việt tự nhiên, thân thiện, bám sát lịch sử, KHÔNG bịa số liệu chưa có>"}
+- Nếu câu hỏi là câu nối tiếp cần tra cứu thêm từ Sổ tay sinh viên hoặc Cổng sinh viên (ví dụ: thay đổi ngày/kỳ, hỏi quy chế liên quan tới chủ đề trước):
+  {"action": "rewrite", "question": "<câu hỏi tiếng Việt đầy đủ ngữ cảnh, tự đứng độc lập để tra cứu chính xác>"}
+Chỉ trả JSON hợp lệ, không thêm markdown."""
+
+
+def resolve_with_gemini_context(
+    question: str,
+    history: list[dict[str, str]] | None,
+    context_summary: str = "",
+) -> tuple[str, str] | None:
+    """Use Gemini + conversation history to resolve follow-ups or answer naturally."""
+    _ensure_env()
+    has_key = bool(os.getenv("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY)
+    if not has_key or not (history or context_summary):
+        return None
+    prompt = (
+        f"Ngữ cảnh phiên hiện tại: {context_summary or 'Chưa có'}\n"
+        f"Tin nhắn mới nhất của sinh viên: {question.strip()}"
+    )
+    try:
+        raw = _request_gemini(
+            _CONTEXT_RESOLVER_PROMPT,
+            prompt,
+            history=(history or [])[-8:],
+            json_response=True,
+            max_output_tokens=1024,
+            retry=False,
+        )
+        import json as _json
+        cleaned = re.sub(r"^\s*\x60{3}(?:json)?\s*|\s*\x60{3}\s*$", "", raw or "", flags=re.I)
+        data = _json.loads(cleaned)
+        action = data.get("action")
+        if action == "direct" and isinstance(data.get("answer"), str) and data["answer"].strip():
+            return "direct", data["answer"].strip()
+        if action == "rewrite" and isinstance(data.get("question"), str) and data["question"].strip():
+            return "rewrite", data["question"].strip()
+    except Exception:
+        return None
+    return None

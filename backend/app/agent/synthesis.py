@@ -559,6 +559,79 @@ def _prompt(package: PublicEvidence) -> str | None:
     return f"Câu hỏi: {package.question}\n\n[Tài liệu tham khảo]:\n{body}"
 
 
+_ADVISORY_REASONING_PROMPT = """Bạn là UniMate — cố vấn học vụ AI thông minh dành cho sinh viên Trường Đại học Giao thông Vận tải.
+Nhiệm vụ: Dựa vào các đoạn trích Sổ tay sinh viên được cung cấp (chỉ dùng quy định có thật trong tài liệu, KHÔNG bịa điều khoản) để **suy luận, tính toán và giải đáp trực tiếp nhu cầu của sinh viên** một cách tự nhiên, rõ ràng, súc tích bằng tiếng Việt.
+
+Nguyên tắc BẮT BUỘC:
+1. Nếu sinh viên đưa con số giả định (ví dụ: GPA 1.8 đầu năm 3, còn 32 tín chỉ GPA 2.95 lên 3.2, năm 2 GPA 2.6...):
+   - Áp dụng đúng công thức và ngưỡng xếp loại/học bổng/cải thiện điểm trong Sổ tay (ví dụ: Giỏi từ 3,2–cận 3,6; Khá từ 2,5–cận 3,2; Trung bình từ 2,0–cận 2,5; điểm cải thiện lấy cao nhất...).
+   - Tự tính toán minh họa rõ ràng bằng con số cụ thể (nếu sinh viên chưa nêu tổng số tín chỉ toàn khóa, hãy giả sử minh họa theo khung phổ biến 120–130 tín chỉ hoặc nêu rõ cần biết tổng tín chỉ để tính chính xác tuyệt đối).
+   - Gợi ý giải pháp thực tế theo đúng quy chế (ví dụ: học cải thiện các môn điểm D/D+/C/C+ theo Điều 9 khoản 5, chú ý giới hạn học lại >5% sẽ bị hạ hạng Xuất sắc/Giỏi theo Điều 15 khoản 3).
+2. Nếu câu hỏi hỏi về quy định chi tiết không có trong các đoạn Sổ tay được cung cấp (hoặc tài liệu không đủ để khẳng định):
+   - **Nói thẳng luôn là trong Sổ tay sinh viên hiện tại không có quy định/thông tin cụ thể về điểm đó**, tuyệt đối KHÔNG đoán bừa hay bịa thêm luật.
+3. Trả lời thẳng vào câu hỏi, trình bày mạch lạc bằng gạch đầu dòng ngắn gọn, dễ hiểu."""
+
+
+def is_advisory_reasoning_question(question: str) -> bool:
+    """Detect student scenario/math/advisory questions that require LLM reasoning over handbook rules."""
+    folded = fold(question)
+    return bool(
+        re.search(
+            r"\bgpa\s*(?:hien tai\s*)?(?:cua\s*(?:e|em|toi|minh)\s*)?(?:la\s*)?\d[.,]\d|"
+            r"\bcon\s+\d+\s+tin\b|\b(?:cuu|keo)\s+len\b|\blieu\s+co\s+(?:duoc|len)\b|"
+            r"co\s+anh\s+huong\s+den\s+gpa|co\s+tinh\s+vao\s+gpa|"
+            r"(?:nam\s+(?:nhat|hai|ba|tu|1|2|3|4)|ky\s+he).*(?:gpa|hoc\s+bong|bang\s+gioi|len\s+\d)",
+            folded,
+        )
+    )
+
+
+def synthesize_advisory_reasoning(
+    question: str,
+    sources: list[dict],
+    request_model,
+    *,
+    history: list[dict[str, str]] | None = None,
+) -> dict | None:
+    """Let Gemini reason & calculate directly over retrieved handbook evidence."""
+    refs = [ChatSource.model_validate(s) for s in sources if s.get("page_start") is not None]
+    if not refs or not public_question(question) and not is_advisory_reasoning_question(question):
+        return None
+    evidence_blocks = []
+    for idx, ref in enumerate(refs[:6], start=1):
+        art = f"Điều {ref.article}" if ref.article is not None else f"Phần {ref.part or ''}".strip()
+        pg = f"trang {ref.page_start}" + (f"–{ref.page_end}" if ref.page_end and ref.page_end != ref.page_start else "")
+        body = "\n".join(ref.evidence or [])
+        evidence_blocks.append(f"[Tài liệu {idx} - {art}, {pg}]\n{body}")
+    prompt = (
+        f"Câu hỏi của sinh viên: {question.strip()}\n\n"
+        f"Các đoạn Sổ tay sinh viên liên quan:\n" + "\n\n".join(evidence_blocks)
+    )
+    try:
+        answer = _request_gemini_text(request_model, prompt, history=history)
+        if answer and answer.strip():
+            return {
+                "answer": answer.strip(),
+                "sources": [ref.model_dump() for ref in refs[:4]],
+                "processing": ProcessingInfo(generation_mode="gemini", model=configured_model()).model_dump(),
+            }
+    except Exception:
+        return None
+    return None
+
+
+def _request_gemini_text(request_model, prompt: str, history: list[dict[str, str]] | None = None) -> str:
+    from app.rag.from_scratch.llm import _request_gemini
+    return _request_gemini(
+        _ADVISORY_REASONING_PROMPT,
+        prompt,
+        history=(history or [])[-6:],
+        json_response=False,
+        max_output_tokens=1500,
+        retry=True,
+    )
+
+
 def synthesize_public(package: PublicEvidence, request_model, *, online: bool, fast_answer: dict) -> dict:
     """Prefer grounded synthesis for public explanations; preserve useful partial evidence."""
     complex_answer = package.intent != AnswerIntent.LOOKUP or len(package.units) > 1 or any(

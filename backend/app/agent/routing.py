@@ -322,9 +322,14 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
         )
         and not re.search(r"lich su|tung nhan|da nhan|tung bi|da bi|cac lan|moi lan|da duoc cap|cua (?:toi|minh|em)|hien tai|con no", normalized)
     )
+    self_reported_gpa = bool(
+        re.search(r"\bgpa\s*(?:hien tai\s*)?(?:cua\s*(?:e|em|toi|minh)\s*)?(?:la\s*)?\d[.,]\d", normalized)
+        or re.search(r"con\s+\d+\s+tin\b.*\bgpa\b|\bgpa\b.*\b(?:cuu|keo)\s+len\b|\bnam\s+\d.*\bgpa\b", normalized)
+    )
     if lookup and lookup.queries and (
         (all(q.tool in (LiveTool.GRADES, LiveTool.TRAINING, LiveTool.TUITION, LiveTool.PROFILE) for q in lookup.queries) and explicit_handbook_policy)
         or (comparative_early and topic is not None)
+        or self_reported_gpa
     ):
         lookup = None
     page_only = bool(page and re.search(r"dang hien thi|tren man hinh|bang nay|mon dang hien thi|nhan xet.*dang xem", normalized))
@@ -455,8 +460,10 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
                 handbook = True
         elif reason is None:
             reason = "invalid_response"
-    if generic_policy or policy_followup:
+    if generic_policy or policy_followup or self_reported_gpa:
         tools, handbook, screen = [], True, False
+        if self_reported_gpa and not topic:
+            topic = HandbookTopic.GRADES
     if visible_only and not (generic_policy or personal_policy or policy_followup):
         tools, handbook = [], False
     if exam_advice:

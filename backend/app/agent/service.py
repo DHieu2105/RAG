@@ -13,6 +13,7 @@ from app.agent.conversation import (
     get_conversation_history,
     needs_conversational_llm,
     record_conversation_turn,
+    resolve_with_gemini_context,
     strip_greeting_prefix,
 )
 from app.agent.handbook import answer_handbook, search_student_handbook
@@ -176,7 +177,7 @@ def _run_turn(request: AgentRequest, api: StudentAPI) -> Iterator[dict | AgentRe
     meaning = interpret(request.question, previous)
     quick_plan = plan_question(request.question, previous, request.page_context, permit_model=False)
     if quick_plan.clarification:
-        yield from _legacy_turn(request, api, permit_online=False)
+        yield from _legacy_turn(request, api, permit_online=True)
         return
     if quick_plan.handbook and not quick_plan.tools and not quick_plan.page and not quick_plan.analysis:
         yield from _legacy_turn(request, api, permit_online=True)
@@ -249,6 +250,23 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
     resolved = resolve_handbook_question(request.question, history)
     request = request.model_copy(update={"question": resolved})
     plan = plan_question(request.question, previous, page, permit_model=permit_online)
+    if permit_online and not plan.tools and not plan.conversational and (history or previous.tools or previous.handbook_topic):
+        q_meaning = interpret(request.question, previous)
+        if plan.clarification or q_meaning.follow_up or (not policy_scope(request.question) and len(fold(request.question).split()) <= 6):
+            ctx_summary = f"tools={[t.value for t in previous.tools]}, handbook_topic={previous.handbook_topic}, term={previous.term}"
+            resolved_ctx = resolve_with_gemini_context(raw_question, history, ctx_summary)
+            if resolved_ctx:
+                action, payload = resolved_ctx
+                if action == "direct":
+                    yield _finish(AgentResponse(
+                        conversation_id=request.conversation_id, context=previous, query_type="knowledge",
+                        status="ok", answer=payload, mode="gemini",
+                        processing=ProcessingInfo(planner_mode="gemini", generation_mode="gemini", model=configured_model()),
+                    ))
+                    return
+                if action == "rewrite":
+                    request = request.model_copy(update={"question": payload})
+                    plan = plan_question(request.question, previous, page, permit_model=permit_online)
     if plan.conversational:
         answer, gen_mode = conversational_llm_reply(raw_question, history, portal=True)
         yield _finish(AgentResponse(

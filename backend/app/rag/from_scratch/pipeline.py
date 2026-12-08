@@ -1062,11 +1062,30 @@ def answer_from_chat_context(
     if grounded_policy and not public_only:
         return grounded_policy
     if public_only:
-        from app.agent.synthesis import build_public_evidence, render_local_policy, synthesize_public
+        from app.agent.synthesis import (
+            build_public_evidence,
+            is_advisory_reasoning_question,
+            render_local_policy,
+            synthesize_advisory_reasoning,
+            synthesize_public,
+        )
 
         extra_scopes = complementary_scopes(question)
         supplemental = [result for scope in extra_scopes if (result := answer_policy_scope(scope, context_chunks))]
         primary = grounded_policy or (supplemental[0] if supplemental else extractive_handbook(question, context_chunks))
+        if online and is_advisory_reasoning_question(question):
+            advisory_sources = _select_sources(context_chunks[:4])
+            if not advisory_sources and primary:
+                advisory_sources = primary.get("sources", [])
+            if advisory_sources:
+                reasoned = synthesize_advisory_reasoning(
+                    question,
+                    advisory_sources,
+                    lambda system, prompt: _request_gemini(system, prompt, json_response=False),
+                    history=history,
+                )
+                if reasoned:
+                    return reasoned
         if grounded_policy and not extra_scopes:
             if grounded_policy["answer"].startswith("**So sánh"):
                 return {**grounded_policy, "processing": {"generation_mode": "local"}}
