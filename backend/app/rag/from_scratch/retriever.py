@@ -4,6 +4,7 @@ import math
 
 
 DEFAULT_RRF_K = 60
+_NORM_CACHE: dict[tuple[int, int], list[float]] = {}
 
 
 def dot_product(a: list[float], b: list[float]) -> float:
@@ -54,10 +55,27 @@ def top_k_search(
     if top_k <= 0:
         raise ValueError("top_k must be greater than 0")
 
+    cache_key = (id(document_vectors), len(document_vectors))
+    doc_norms = _NORM_CACHE.get(cache_key)
+    if doc_norms is None:
+        doc_norms = [vector_norm(vec) for vec in document_vectors]
+        if len(_NORM_CACHE) > 8:
+            _NORM_CACHE.clear()
+        _NORM_CACHE[cache_key] = doc_norms
+
+    norm_a = vector_norm(query_vector)
+    if norm_a == 0.0:
+        return []
+    nz_query = [(idx, val) for idx, val in enumerate(query_vector) if val != 0.0]
+
     results: list[dict] = []
 
     for index, document_vector in enumerate(document_vectors):
-        score = cosine_similarity(query_vector, document_vector)
+        norm_b = doc_norms[index]
+        if norm_b == 0.0:
+            continue
+        product = sum(val * document_vector[idx] for idx, val in nz_query)
+        score = product / (norm_a * norm_b)
         if score <= 0.0:
             continue
 

@@ -436,6 +436,9 @@ def prepare_structured_context(
     return selected
 
 
+_VOCAB_CACHE: dict[tuple[int, int], frozenset[str]] = {}
+
+
 def context_is_relevant(
     analysis: QueryAnalysis,
     results: list[dict],
@@ -454,9 +457,16 @@ def context_is_relevant(
         title_terms.update(lexical_terms(title))
 
     if known_terms is not None:
-        normalized_vocabulary = set()
-        for term in known_terms:
-            normalized_vocabulary.update(lexical_terms(term))
+        vkey = (id(known_terms), len(known_terms))
+        normalized_vocabulary = _VOCAB_CACHE.get(vkey)
+        if normalized_vocabulary is None:
+            vocab_acc: set[str] = set()
+            for term in known_terms:
+                vocab_acc.update(lexical_terms(term))
+            normalized_vocabulary = frozenset(vocab_acc)
+            if len(_VOCAB_CACHE) > 8:
+                _VOCAB_CACHE.clear()
+            _VOCAB_CACHE[vkey] = normalized_vocabulary
         searchable_terms = normalized_vocabulary | title_terms
         if focus - searchable_terms:
             return False
