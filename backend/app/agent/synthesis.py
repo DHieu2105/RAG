@@ -573,14 +573,16 @@ Nguyên tắc BẮT BUỘC:
 
 
 def is_advisory_reasoning_question(question: str) -> bool:
-    """Detect student scenario/math/advisory questions that require LLM reasoning over handbook rules."""
+    """Detect student scenario/math/advisory/scale questions that benefit from LLM reasoning over handbook rules."""
     folded = fold(question)
     return bool(
         re.search(
             r"\bgpa\s*(?:hien tai\s*)?(?:cua\s*(?:e|em|toi|minh)\s*)?(?:la\s*)?\d[.,]\d|"
             r"\bcon\s+\d+\s+tin\b|\b(?:cuu|keo)\s+len\b|\blieu\s+co\s+(?:duoc|len)\b|"
             r"co\s+anh\s+huong\s+den\s+gpa|co\s+tinh\s+vao\s+gpa|"
-            r"(?:nam\s+(?:nhat|hai|ba|tu|1|2|3|4)|ky\s+he).*(?:gpa|hoc\s+bong|bang\s+gioi|len\s+\d)",
+            r"(?:nam\s+(?:nhat|hai|ba|tu|1|2|3|4)|ky\s+he).*(?:gpa|hoc\s+bong|bang\s+gioi|len\s+\d)|"
+            r"loai\s+(?:xuat\s+sac|tot|gioi|kha|trung\s+binh|yeu|kem).*(?:bao\s+nhieu|con\s+so|diem)|"
+            r"muc\s+hoc\s+bong.*(?:bao\s+nhieu|nao|ren\s+luyen)",
             folded,
         )
     )

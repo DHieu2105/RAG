@@ -50,6 +50,7 @@ def _append_unique(queries: list[str], candidate: str) -> None:
 
 # Vocabulary-only rewrites; these never add answer facts or neighboring topics.
 _SEARCH_TERM_REPLACEMENTS = (
+    (("loai tốt", "loại tốt"), "kết quả rèn luyện loại tốt"),
     (("học nâng điểm", "nâng điểm", "kéo điểm", "cứu gpa", "kéo gpa"), "học cải thiện điểm trung bình tích lũy"),
     (("kỳ hè", "học kỳ hè"), "học kỳ phụ"),
     (("thể dục",), "giáo dục thể chất"),

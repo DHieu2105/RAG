@@ -286,10 +286,11 @@ def conversational_llm_reply(
 
 _CONTEXT_RESOLVER_PROMPT = """Bạn là bộ phân tích ngữ cảnh hội thoại thông minh của UniMate AI (trợ lý học vụ dùng RAG Sổ tay sinh viên + API Cổng sinh viên).
 Dựa vào lịch sử hội thoại trước đó và trạng thái ngữ cảnh hiện tại, hãy phân loại tin nhắn mới nhất của sinh viên thành ĐÚNG 1 JSON object:
-- Nếu câu hỏi có thể trả lời TRỰC TIẾP từ thông tin đã có sẵn trong lịch sử (ví dụ: hỏi chi tiết về lịch vừa liệt kê, nhờ tóm tắt, giải thích dễ hiểu hơn, hỏi lại ý vừa nói) HOẶC câu nhắn quá mơ hồ cần hỏi lại cho rõ ý:
+- Nếu câu hỏi có thể trả lời TRỰC TIẾP từ thông tin đã có sẵn trong lịch sử (ví dụ: hỏi chi tiết về lịch vừa liệt kê, nhờ tóm tắt, giải thích dễ hiểu hơn) HOẶC câu nhắn quá mơ hồ không rõ chủ đề để tra cứu:
   {"action": "direct", "answer": "<câu trả lời tiếng Việt tự nhiên, thân thiện, bám sát lịch sử, KHÔNG bịa số liệu chưa có>"}
-- Nếu câu hỏi là câu nối tiếp cần tra cứu thêm từ Sổ tay sinh viên hoặc Cổng sinh viên (ví dụ: thay đổi ngày/kỳ, hỏi quy chế liên quan tới chủ đề trước):
-  {"action": "rewrite", "question": "<câu hỏi tiếng Việt đầy đủ ngữ cảnh, tự đứng độc lập để tra cứu chính xác>"}
+- Nếu câu hỏi là câu hỏi nối tiếp hoặc hỏi trực tiếp về dữ liệu cá nhân (lịch học, lịch thi, GPA, học phí) hay quy chế sổ tay (ví dụ: 'mấy giờ', 'ngày mai học gì', 'loại tốt là bao nhiêu điểm', 'có con số không' khi vừa nói về điểm rèn luyện loại Tốt):
+  {"action": "rewrite", "question": "<câu hỏi tiếng Việt đầy đủ chủ đề, từ khóa cụ thể (ví dụ: 'Kết quả rèn luyện loại Tốt là bao nhiêu điểm?') để hệ thống tra cứu chính xác ngay>"}
+TUYỆT ĐỐI KHÔNG hỏi xin phép kiểu 'Bạn muốn mình tra không?' khi người dùng đã hỏi rõ ràng — hãy rewrite ngay để hệ thống trả kết quả.
 Chỉ trả JSON hợp lệ, không thêm markdown."""
 
 

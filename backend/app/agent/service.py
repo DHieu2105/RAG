@@ -252,7 +252,7 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
     plan = plan_question(request.question, previous, page, permit_model=permit_online)
     if permit_online and not plan.tools and not plan.conversational and (history or previous.tools or previous.handbook_topic):
         q_meaning = interpret(request.question, previous)
-        if plan.clarification or q_meaning.follow_up or (not policy_scope(request.question) and len(fold(request.question).split()) <= 6):
+        if plan.clarification or q_meaning.follow_up or (not policy_scope(request.question) and len(fold(request.question).split()) <= 7):
             ctx_summary = f"tools={[t.value for t in previous.tools]}, handbook_topic={previous.handbook_topic}, term={previous.term}"
             resolved_ctx = resolve_with_gemini_context(raw_question, history, ctx_summary)
             if resolved_ctx:
