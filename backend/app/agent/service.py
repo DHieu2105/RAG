@@ -263,7 +263,7 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
         return
     if clarification := plan.lookup_error or plan.clarification:
         yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
-                                    answer=clarification, context=ConversationContext()))
+                                    answer=clarification, context=previous))
         return
     if not plan.tools and not plan.page and not policy_scope(request.question) and is_personal_record_lookup(request.question):
         yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="live", status="insufficient_data",
@@ -324,7 +324,11 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
     if handbook_error:
         handbook = ChatResponse(answer="Không thể tra cứu sổ tay lúc này. Chưa có căn cứ quy định để kết luận.")
     elif handbook.answer == NO_RELEVANT_DOCUMENT_ANSWER:
-        handbook.answer = OUT_OF_SCOPE_ANSWER
+        if permit_online and not live:
+            conv_answer, _ = conversational_llm_reply(raw_question, history, portal=True)
+            handbook.answer = conv_answer or OUT_OF_SCOPE_ANSWER
+        else:
+            handbook.answer = OUT_OF_SCOPE_ANSWER
     asks_classification_scale = bool(
         plan.tools
         or re.search(r"xep loai|thang diem|muc diem|\bgpa\b|bao nhieu diem|loai (?:xuat sac|gioi|kha|trung binh)", fold(policy_question))
