@@ -309,13 +309,14 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
     ))
     explicit_handbook_policy = bool(
         not personal
+        and not (meaning.follow_up and previous.tools)
         and (
             policy_section
             or meaning.policy
             or re.search(
                 r"trong so tay|so tay sinh vien|cach (?:tinh|xet)|thang diem|quy dinh|quy che|"
-                r"bao nhieu|thi sao|the nao|gom nhung gi|xep loai|loai xuat sac|duoi \d|tren \d|"
-                r"can dat|co duoc|sinh vien bi|ho so xu ly|ky luat",
+                r"bao nhieu|gom nhung gi|xep loai|loai xuat sac|duoi \d|tren \d|"
+                r"can dat|co duoc|do an tot nghiep|sinh vien bi|ho so xu ly|ky luat",
                 normalized,
             )
         )
