@@ -286,7 +286,8 @@ def conversational_llm_reply(
 
 _CONTEXT_RESOLVER_PROMPT = """Bạn là bộ phân tích ngữ cảnh hội thoại thông minh của UniMate AI (trợ lý học vụ dùng RAG Sổ tay sinh viên + API Cổng sinh viên).
 Dựa vào lịch sử hội thoại trước đó và trạng thái ngữ cảnh hiện tại, hãy phân loại tin nhắn mới nhất của sinh viên thành ĐÚNG 1 JSON object:
-- Nếu câu hỏi có thể trả lời TRỰC TIẾP từ thông tin đã có sẵn trong lịch sử (ví dụ: hỏi chi tiết về lịch vừa liệt kê, nhờ tóm tắt, giải thích dễ hiểu hơn) HOẶC câu nhắn quá mơ hồ không rõ chủ đề để tra cứu:
+- Nếu câu hỏi dạng Có/Không hoặc xác nhận ngắn (ví dụ: 'có hay không', 'có không', 'được không', 'vậy có bị đuổi không') ngay sau một câu trả lời trong lịch sử: BẮT BUỘC trả {"action": "direct", "answer": "..."} chốt thẳng **Có / Không / Có điều kiện** bám đúng nội dung lịch sử vừa trả lời, KHÔNG BAO GIỜ được bảo "chưa đủ rõ ý".
+- Nếu câu hỏi có thể trả lời TRỰC TIẾP từ thông tin đã có sẵn trong lịch sử (ví dụ: hỏi chi tiết về lịch vừa liệt kê, nhờ tóm tắt, giải thích dễ hiểu hơn) HOẶC chỉ có vài ký tự vô nghĩa khi lịch sử trống:
   {"action": "direct", "answer": "<câu trả lời tiếng Việt tự nhiên, thân thiện, bám sát lịch sử, KHÔNG bịa số liệu chưa có>"}
 - Nếu câu hỏi là câu hỏi nối tiếp hoặc hỏi trực tiếp về dữ liệu cá nhân (lịch học, lịch thi, GPA, học phí) hay quy chế sổ tay (ví dụ: 'mấy giờ', 'ngày mai học gì', 'loại tốt là bao nhiêu điểm', 'có con số không' khi vừa nói về điểm rèn luyện loại Tốt):
   {"action": "rewrite", "question": "<câu hỏi tiếng Việt đầy đủ chủ đề, từ khóa cụ thể (ví dụ: 'Kết quả rèn luyện loại Tốt là bao nhiêu điểm?') để hệ thống tra cứu chính xác ngay>"}
