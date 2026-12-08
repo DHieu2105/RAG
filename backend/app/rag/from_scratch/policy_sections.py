@@ -130,6 +130,8 @@ def policy_scopes(question: str) -> tuple[Scope, ...]:
     if re.search(r"\b(?:nhan|giao|bao ve) (?:hoc phan )?do an\b", text):
         clause = 2 if "bao ve" in text else 1
         scopes.append(Scope("2.1", 13, frozenset({clause})))
+    if re.search(r"\b(?:gpa|xep loai)\b", text) and re.search(r"\bloai\s+(?:xuat sac|gioi|kha|trung binh|yeu|kem)\b", text) and "hoc bong" not in text and "ren luyen" not in text:
+        scopes.append(Scope("2.1", 10, frozenset({4})))
     if "tot nghiep" in text and not re.search(r"bao ve|nhan do an|do an tot nghiep", text):
         if re.search(r"xep (?:loai|hang)|loai gioi|loai xuat sac", text):
             scopes.append(Scope("2.1", 15, frozenset({1, 3})))

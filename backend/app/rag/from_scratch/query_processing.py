@@ -50,6 +50,11 @@ def _append_unique(queries: list[str], candidate: str) -> None:
 
 # Vocabulary-only rewrites; these never add answer facts or neighboring topics.
 _SEARCH_TERM_REPLACEMENTS = (
+    (("mấy chấm", "mấy phẩy"), "thang điểm 4"),
+    (("đk",), "điều kiện"),
+    (("bn",), "bao nhiêu"),
+    (("cầm điện thoại", "mang điện thoại", "dùng điện thoại", "tra mạng"), "gian lận trong khi thi xử lý kỷ luật"),
+    (("gpa loại giỏi", "gpa loại khá", "gpa loại xuất sắc", "gpa loại trung bình"), "xếp loại học lực theo điểm trung bình tích lũy thang điểm 4"),
     (("loai tốt", "loại tốt"), "kết quả rèn luyện loại tốt"),
     (("học nâng điểm", "nâng điểm", "kéo điểm", "cứu gpa", "kéo gpa"), "học cải thiện điểm trung bình tích lũy"),
     (("kỳ hè", "học kỳ hè"), "học kỳ phụ"),

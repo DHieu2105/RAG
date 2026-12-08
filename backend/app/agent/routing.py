@@ -30,7 +30,7 @@ TOPICS = {
 }
 TOOL_PATTERNS = {
     LiveTool.PROFILE: r"ho so(?!\s+(?:xu ly|ky luat|mien|giam|vay|minh chung|nhap hoc|sinh vien))|thong tin ca nhan",
-    LiveTool.GRADES: r"\bgpa\b|bang diem|diem trung binh|ket qua hoc tap|tinh hinh hoc tap|mon.{0,20}(?:chua qua|chua dat|khong dat|bi rot|can cai thien)|cai thien.{0,20}mon|no (?:mon|hoc phan)|(?:chua qua|chua dat|khong dat|bi rot).{0,20}mon",
+    LiveTool.GRADES: r"\bgpa\b|bang diem|diem trung binh|ket qua hoc tap|tinh hinh hoc tap|diem cua (?:toi|minh|em)|mon.{0,20}(?:chua qua|chua dat|khong dat|bi rot|can cai thien)|cai thien.{0,20}mon|no (?:mon|hoc phan)|(?:chua qua|chua dat|khong dat|bi rot).{0,20}mon",
     LiveTool.SCHEDULE: r"lich hoc|thoi khoa bieu|co (?:lop|tiet|lich|hoc) (?:khong|nao)|hoc mon gi|\b(?:hom nay|ngay mai|mai|ngay kia|tuan nay|tuan sau|chu nhat|thu\s+(?:hai|ba|tu|nam|sau|bay|[2-7]))\b.*\b(?:phai hoc|co hoc|hoc khong|hoc gi)\b|\b(?:phai hoc|co hoc)\b.*\b(?:hom nay|ngay mai|mai|ngay kia|tuan nay|tuan sau)\b",
     LiveTool.EXAMS: r"lich thi|ngay thi|phong thi|on tap|thi mon gi",
     LiveTool.TUITION: r"hoc phi",
@@ -314,9 +314,11 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
             policy_section
             or meaning.policy
             or re.search(
-                r"trong so tay|so tay sinh vien|cach (?:tinh|xet)|thang diem|quy dinh|quy che|"
-                r"bao nhieu|gom nhung gi|xep loai|loai xuat sac|duoi \d|tren \d|"
-                r"can dat|co duoc|do an tot nghiep|sinh vien bi|ho so xu ly|ky luat",
+                r"trong so tay|so tay sinh vien|trong tai lieu|tai lieu|cach (?:tinh|xet)|thang diem|quy dinh|quy che|"
+                r"bao nhieu|may cham|tu may|gom nhung gi|xep loai|loai (?:xuat sac|gioi|kha|trung binh|yeu|kem)|duoi \d|tren \d|"
+                r"can dat|co duoc|do an tot nghiep|sinh vien bi|ho so xu ly|ky luat|"
+                r"cong thuc|y nghia|tien quyet|duoc rut|duoc nghi|thoi gian toi da|canh bao|buoc thoi hoc|la gi|nhu the nao|"
+                r"chung chi gia|van bang.*gia|nhap hoc|xu ly|khi thi|phong thi|cam dien thoai|tra mang",
                 normalized,
             )
         )
@@ -327,7 +329,7 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
         or re.search(r"con\s+\d+\s+tin\b.*\bgpa\b|\bgpa\b.*\b(?:cuu|keo)\s+len\b|\bnam\s+\d.*\bgpa\b", normalized)
     )
     if lookup and lookup.queries and (
-        (all(q.tool in (LiveTool.GRADES, LiveTool.TRAINING, LiveTool.TUITION, LiveTool.PROFILE) for q in lookup.queries) and explicit_handbook_policy)
+        (all(q.tool in (LiveTool.GRADES, LiveTool.TRAINING, LiveTool.TUITION, LiveTool.PROFILE, LiveTool.CURRICULUM, LiveTool.GRADUATION, LiveTool.CERTIFICATES, LiveTool.WARNINGS) for q in lookup.queries) and explicit_handbook_policy)
         or (comparative_early and topic is not None)
         or self_reported_gpa
     ):
@@ -363,11 +365,9 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
     if not tools and re.search(r"chua qua|bi rot|da (?:tung )?truot|da hoc lai", normalized):
         tools = [LiveTool.GRADES]
     generic_policy = bool(meaning.intent == "policy" or (
-        not personal and meaning.intent not in INTENT_TOOLS and (
-            policy_section
-            or (policy and topic)
-            or explicit_handbook_policy
-            or re.search(r"trong so tay|so tay sinh vien", normalized)
+        not personal and (
+            explicit_handbook_policy
+            or (meaning.intent not in INTENT_TOOLS and (policy_section or (policy and topic) or re.search(r"trong so tay|so tay sinh vien", normalized)))
         )
     ))
     if not tools and not topic and not policy and not policy_section and not academic_view and not generic_policy:
@@ -464,13 +464,23 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
         tools, handbook, screen = [], True, False
         if self_reported_gpa and not topic:
             topic = HandbookTopic.GRADES
+    if not self_reported_gpa and personal and comparative and topic and not exam_advice:
+        handbook = True
+        required = []
+        if re.search(TOPICS[HandbookTopic.SCHOLARSHIP], normalized):
+            required.extend((LiveTool.GRADES, LiveTool.TRAINING))
+        if re.search(TOPICS[HandbookTopic.GRADUATION], normalized):
+            required.extend((LiveTool.GRADUATION, LiveTool.GRADES))
+        if topic in (HandbookTopic.RETAKE, HandbookTopic.WARNING):
+            required.append(LiveTool.GRADES)
+        tools = list(dict.fromkeys([*required, *tools]))
     if visible_only and not (generic_policy or personal_policy or policy_followup):
         tools, handbook = [], False
     if exam_advice:
         tools, handbook = [LiveTool.EXAMS, LiveTool.GRADES], False
     elif meaning.intent == "study_plan" and not generic_policy:
         tools, handbook = list(INTENT_TOOLS["study_plan"]), False
-    if academic_view:
+    if academic_view and not self_reported_gpa:
         selected_tools = {
             "position": [LiveTool.PROFILE],
             "previous": [LiveTool.GRADES],
@@ -490,7 +500,7 @@ def plan_question(question: str, previous: ConversationContext, page: PageContex
 
     # A personal eligibility decision always needs its governing rules. A
     # model plan or a selected grade view cannot remove mandatory evidence.
-    if personal and comparative and topic and not exam_advice:
+    if not self_reported_gpa and personal and comparative and topic and not exam_advice:
         handbook = True
         required = []
         if re.search(TOPICS[HandbookTopic.SCHOLARSHIP], normalized):

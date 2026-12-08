@@ -331,7 +331,7 @@ def parse_lookup(question: str, previous: LookupContext | None = None, *, calend
     generic_profile = bool(re.search(r"ho so|thong tin ca nhan", text)) and not (tools and 'trong ho so' in text)
     if (profile_fields and set(profile_fields) - {"status", "year", "academic_year", "current_term"}) or generic_profile:
         # 'ngành học' in general rules does not request an individual's profile.
-        if not policy or re.search(r"ngay sinh|email|dien thoai|cccd|ngan hang|co van|lop sinh hoat", text):
+        if (not policy or re.search(r"ngay sinh|email|so dien thoai|\bsdt\b|dien thoai (?:cua|lien he)|cccd|ngan hang|co van|lop sinh hoat", text)) and not re.search(r"khi thi|phong thi|cam dien thoai|mang dien thoai|tra mang", text):
             tools.append(T.PROFILE)
     if re.search(r"thong bao|tin tuc", text):
         tools.append(T.ANNOUNCEMENTS)

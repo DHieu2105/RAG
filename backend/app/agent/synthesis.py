@@ -581,8 +581,9 @@ def is_advisory_reasoning_question(question: str) -> bool:
             r"\bcon\s+\d+\s+tin\b|\b(?:cuu|keo)\s+len\b|\blieu\s+co\s+(?:duoc|len)\b|"
             r"co\s+anh\s+huong\s+den\s+gpa|co\s+tinh\s+vao\s+gpa|"
             r"(?:nam\s+(?:nhat|hai|ba|tu|1|2|3|4)|ky\s+he).*(?:gpa|hoc\s+bong|bang\s+gioi|len\s+\d)|"
-            r"loai\s+(?:xuat\s+sac|tot|gioi|kha|trung\s+binh|yeu|kem).*(?:bao\s+nhieu|con\s+so|diem)|"
-            r"muc\s+hoc\s+bong.*(?:bao\s+nhieu|nao|ren\s+luyen)",
+            r"loai\s+(?:xuat\s+sac|tot|gioi|kha|trung\s+binh|yeu|kem)|"
+            r"muc\s+hoc\s+bong.*(?:bao\s+nhieu|nao|ren\s+luyen)|"
+            r"(?:khi\s+thi|phong\s+thi).*(?:dien\s+thoai|tai\s+lieu|tra\s+mang)",
             folded,
         )
     )

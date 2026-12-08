@@ -62,20 +62,21 @@ _SCENARIO_DECISIONS = (
     "thuộc diện",
 )
 _FOCUS_STOP_WORDS = {
-    "à", "ạ", "ai", "ấy", "bạn", "bao", "bảo", "bị", "biết", "bước", "các", "cách",
-    "cần", "càng", "cậu", "chắc", "chỉ", "chính", "cho", "chưa", "chứ", "có", "còn",
-    "cỡ", "của", "cũng", "cuốn", "cứu", "cx", "dẫn", "dc", "dụ", "đa", "đag", "đang",
-    "đầu", "đâu", "đây", "đấy", "đc", "để", "đi", "điều", "định", "đó", "được", "e",
-    "em", "gì", "giùm", "giúp", "hả", "hay", "hen", "hết", "hiện", "hình", "hộ", "hỏi",
-    "học", "hướng", "ít", "j", "k", "kéo", "kh", "khg", "khi", "khoảng", "không", "kia",
-    "kiểu", "ko", "kỳ", "là", "làm", "lâu", "lên", "liệu", "lòng", "luôn", "mà", "mắc",
-    "mày", "mấy", "mình", "mọi", "mỗi", "mới", "muốn", "nao", "nào", "này", "nghen",
-    "nghĩa", "người", "nha", "nhà", "nhất", "nhé", "nhỉ", "nhiêu", "nhở", "nhớ", "nhu",
-    "như", "nhưng", "những", "nói", "nữa", "ơi", "ôm", "phải", "quá", "quy", "ra", "rồi",
-    "sao", "sinh", "sổ", "tầm", "tao", "tay", "thắc", "the", "thế", "thêm", "thì",
-    "thiểu", "thôi", "thử", "thủ", "thực", "tớ", "tôi", "tối", "tốt", "trình", "trong",
-    "trường", "tự", "tục", "vậy", "về", "ví", "viên", "và", "với", "vs", "vừa", "vui",
-    "xác", "xem", "xíu", "xong", "xuống", "ý",
+    "à", "ạ", "ad", "ai", "anh", "ấy", "bạn", "bao", "bảo", "bị", "biết", "bn", "bước",
+    "các", "cách", "cần", "càng", "cậu", "chắc", "chỉ", "chị", "chính", "cho", "chưa",
+    "chứ", "có", "còn", "cỡ", "của", "cũng", "cuốn", "cứu", "cx", "dẫn", "dc", "dụ",
+    "đa", "đag", "đang", "đầu", "đâu", "đây", "đấy", "đc", "để", "đi", "điều", "định",
+    "đk", "đó", "được", "e", "em", "gì", "giùm", "giúp", "hả", "hay", "hen", "hết",
+    "hiện", "hình", "hộ", "hỏi", "học", "hướng", "ít", "j", "k", "kéo", "kh", "khg",
+    "khi", "khoảng", "không", "kia", "kiểu", "ko", "kỳ", "là", "làm", "lâu", "lên",
+    "liệu", "lòng", "luôn", "mà", "mắc", "mày", "mấy", "mình", "mọi", "mỗi", "mới",
+    "muốn", "nao", "nào", "này", "nghen", "nghĩa", "người", "nha", "nhà", "nhất", "nhé",
+    "nhỉ", "nhiêu", "nhở", "nhớ", "nhu", "như", "nhưng", "những", "nói", "nữa", "ơi",
+    "ôm", "phải", "phẩy", "quá", "quy", "ra", "rồi", "sao", "sinh", "sổ", "tài", "tầm", "tao", "tay",
+    "thắc", "the", "thế", "thêm", "thì", "thiểu", "thôi", "thử", "thủ", "thức", "thực",
+    "tớ", "tôi", "tối", "tốt", "theo", "trình", "trong", "trường", "từ", "tự", "tục", "tương", "ứng",
+    "v", "vậy", "về", "ví", "viên", "và", "với", "vs", "vừa", "vui", "xác", "xem",
+    "xin", "xíu", "xong", "xuống", "ý", "chấm", "cơ", "liệu",
 }
 _GRADE_LETTER_TOKENS = {"a", "b", "c", "d", "f", "i", "x", "r"}
 
@@ -86,10 +87,16 @@ def normalize_query(query: str) -> str:
 
 
 def has_personal_reference(question: str) -> bool:
-    original = unicodedata.normalize("NFC", question).casefold()
+    stripped = re.sub(
+        r"^\s*(?:cho\s+(?:em|mình|tôi|e)\s+hỏi|em\s+hỏi|ad\s+cho\s+hỏi|anh\s+chị\s+ơi|xin\s+hỏi|bạn\s+ơi)\b[,:;\s-]*",
+        "",
+        unicodedata.normalize("NFC", question),
+        flags=re.IGNORECASE,
+    )
+    original = stripped.casefold()
     if re.search(r"\b(tôi|mình|em|của bản thân|cá nhân)\b", original):
         return True
-    folded = unicodedata.normalize("NFD", question.casefold().replace("đ", "d"))
+    folded = unicodedata.normalize("NFD", stripped.casefold().replace("đ", "d"))
     text = "".join(c for c in folded if not unicodedata.combining(c))
     return bool(re.search(
         r"\b(?:toi(?! (?:thieu|da)\b)|minh|em|ca nhan|toi da (?:dong|nop|hoc|dat|hoan))\b", text,
