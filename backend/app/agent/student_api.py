@@ -69,7 +69,7 @@ class StudentAPI:
             self._vercel_bypass = (
                 os.getenv("UNIGUIDE_STUDENT_API_VERCEL_BYPASS_SECRET", "").strip() if base.scheme == "https" else ""
             )
-            self.timeout = float(os.getenv("UNIGUIDE_STUDENT_API_TIMEOUT", "4"))
+            self.timeout = float(os.getenv("UNIGUIDE_STUDENT_API_TIMEOUT", "10"))
             if not 0 < self.timeout <= 30:
                 raise ValueError
         except ValueError:
@@ -103,7 +103,7 @@ class StudentAPI:
             f"{self.base_url}/{path}",
             headers=headers,
         )
-        deadline = min(self._turn_deadline, phase_deadline(min(self.timeout, 8.0)))
+        deadline = min(self._turn_deadline, phase_deadline(min(self.timeout, 12.0)))
 
         def read_response(timeout):
             opener = build_opener(NoRedirects(), ProxyHandler({}))
