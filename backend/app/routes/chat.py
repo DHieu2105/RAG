@@ -12,6 +12,7 @@ from app.agent.conversation import (
     OUT_OF_SCOPE_ANSWER,
     conversational_llm_reply,
     needs_conversational_llm,
+    resolve_with_gemini_context,
     strip_greeting_prefix,
 )
 from app.agent.routing import fold, requests_another_student
@@ -185,6 +186,16 @@ def _chat_endpoint(request: ChatRequest) -> ChatResponse:
             answer=answer,
             processing=ProcessingInfo(planner_mode="gemini" if gen_mode == "gemini" else "rules", generation_mode=gen_mode),
         )
+    if not context_resolved and history and len(fold(request.question).split()) <= 7 and not policy_scopes(request.question):
+        if resolved_ctx := resolve_with_gemini_context(request.question, history):
+            action, payload = resolved_ctx
+            if action == "direct":
+                return ChatResponse(
+                    answer=payload,
+                    processing=ProcessingInfo(planner_mode="gemini", generation_mode="gemini"),
+                )
+            if action == "rewrite":
+                resolved_question = payload
 
     question = resolved_question
     if is_personal_record_lookup(question) or DIRECT_STUDENT_RECORD_REQUEST.fullmatch(fold(normalize_query(question))):
@@ -236,7 +247,8 @@ def _chat_endpoint(request: ChatRequest) -> ChatResponse:
         if has_personal_reference(question):
             result["answer"] = web_limit + ("\n\n" + result["answer"] if result.get("sources") else "")
         elif not result.get("sources") and classify_answer_state(result.get("answer", "")) == AnswerState.NO_RELEVANT_DOCUMENT:
-            result["answer"] = OUT_OF_SCOPE_ANSWER
+            conv_answer, _ = conversational_llm_reply(request.question, history, portal=False, out_of_scope=True)
+            result["answer"] = conv_answer or OUT_OF_SCOPE_ANSWER
         return ChatResponse(**result)
     except Exception as exc:
         raise HTTPException(
