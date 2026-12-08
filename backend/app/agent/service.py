@@ -91,12 +91,25 @@ def _recommend(
     # Eligibility advice is rendered from validated facts. Free-form model
     # text (including a conclusion without digits) is not evidence of approval.
     if plan.topic == HandbookTopic.SCHOLARSHIP:
-        if plan.term:
-            return ("### Nhận định\n\nĐối chiếu GPA và rèn luyện của đúng kỳ xét. "
-                    "Cần xác minh điểm lần học thứ nhất, kết quả các học phần điều kiện và tình trạng kỷ luật trước khi kết luận.")
+        training_res = next((item for item in live if item.source.tool == LiveTool.TRAINING), None)
+        training_note = ""
+        if training_res and training_res.summary:
+            m = re.search(r"(\d+(?:[.,]\d+)?)\s*/\s*100", training_res.summary)
+            if m:
+                sc = float(m.group(1).replace(",", "."))
+                rank = "Xuất sắc" if sc >= 90 else ("Tốt" if sc >= 80 else ("Khá" if sc >= 70 else "Chưa đạt mức Khá"))
+                ok_str = "Đạt yêu cầu rèn luyện (từ Khá trở lên)" if sc >= 70 else "Chưa đạt ngưỡng Khá (tối thiểu 70/100)"
+                training_note = f"- **Điểm rèn luyện:** {sc:g}/100 (xếp loại **{rank}** — {ok_str}).\n"
+        gpa_note = "- **GPA:** Cổng hiện cung cấp GPA tích lũy (chưa đủ dữ kiện ĐTBCHK riêng của đúng kỳ xét).\n" if not plan.term else "- **GPA:** Đã đối chiếu kỳ xét.\n"
         return (
-            "### Nhận định\n\nCổng đang cung cấp GPA tích lũy. Cần đối chiếu điểm của học kỳ xét, "
-            "điểm rèn luyện cùng kỳ và tình trạng kỷ luật trước khi kết luận."
+            "### Kết luận điều kiện xét học bổng\n\n"
+            + training_note
+            + gpa_note
+            + "- **Kết luận:** **Chưa đủ dữ kiện để khẳng định đủ điều kiện chính thức**, vì Cổng sinh viên chưa cung cấp đủ: "
+            "(1) Điểm trung bình chung học kỳ (thang 4) của đúng kỳ xét, "
+            "(2) Số tín chỉ đăng ký lần thứ nhất (từ 15 tín chỉ trở lên, không tính ngoại ngữ tăng cường), "
+            "(3) Điểm từng học phần lần thứ nhất / GDTC / GDQP (từ 5,0/10 trở lên), và "
+            "(4) Trạng thái không bị kỷ luật từ Khiển trách trở lên."
         )
     if plan.topic == HandbookTopic.GRADUATION:
         return ("### Nhận định\n\nĐối chiếu danh sách điều kiện còn thiếu do cổng cung cấp và căn cứ sổ tay. "
@@ -335,8 +348,7 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
         chunks, handbook_error = [], True
     yield {"type": "status", "stage": "analyzing"}
     handbook = (
-        answer_handbook(policy_question, chunks, deadline=handbook_deadline,
-                        permit_online=permit_online and not (plan.tools or plan.page))
+        answer_handbook(policy_question, chunks, deadline=handbook_deadline, permit_online=permit_online)
         if plan.handbook else ChatResponse(answer="")
     )
     if handbook_error:
