@@ -186,7 +186,7 @@ def _chat_endpoint(request: ChatRequest) -> ChatResponse:
             answer=answer,
             processing=ProcessingInfo(planner_mode="gemini" if gen_mode == "gemini" else "rules", generation_mode=gen_mode),
         )
-    if not context_resolved and history and len(fold(request.question).split()) <= 7 and not policy_scopes(request.question):
+    if not context_resolved and history and len(fold(request.question).split()) <= 7 and not policy_scope(request.question):
         if resolved_ctx := resolve_with_gemini_context(request.question, history):
             action, payload = resolved_ctx
             if action == "direct":
