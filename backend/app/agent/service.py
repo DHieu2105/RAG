@@ -256,7 +256,7 @@ def _legacy_turn(request: AgentRequest, api: StudentAPI, *, permit_online: bool 
     yield {"type": "status", "stage": "routing"}
     page = request.page_context
     from app.agent.web_context import clarify_handbook_question, resolve_handbook_question
-    if clarification := clarify_handbook_question(request.question, history):
+    if not (history and permit_online) and (clarification := clarify_handbook_question(request.question, history)):
         yield _finish(AgentResponse(conversation_id=request.conversation_id, query_type="knowledge",
                                    status="insufficient_data", answer=clarification, context=previous))
         return

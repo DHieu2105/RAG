@@ -171,11 +171,11 @@ def _chat_endpoint(request: ChatRequest) -> ChatResponse:
             answer="\n\n".join(f"**{part}**\n{result.answer or 'Chưa đủ thông tin để trả lời phần này.'}" for part, result in zip(parts, results)),
             sources=[source for result in results for source in result.sources],
         )
-    if clarification := clarify_handbook_question(request.question, [m.model_dump() for m in request.history]):
+    history = [message.model_dump() for message in request.history]
+    if not history and (clarification := clarify_handbook_question(request.question, history)):
         return ChatResponse(answer=clarification)
     if answer := explanation(request.question):
         return ChatResponse(answer=answer, processing=ProcessingInfo(generation_mode="local"))
-    history = [message.model_dump() for message in request.history]
     resolved_question = resolve_handbook_question(
         strip_greeting_prefix(request.question) or request.question, history,
     )
