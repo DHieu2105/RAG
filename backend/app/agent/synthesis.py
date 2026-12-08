@@ -559,34 +559,23 @@ def _prompt(package: PublicEvidence) -> str | None:
     return f"Câu hỏi: {package.question}\n\n[Tài liệu tham khảo]:\n{body}"
 
 
-_ADVISORY_REASONING_PROMPT = """Bạn là UniMate — cố vấn học vụ AI thông minh dành cho sinh viên Trường Đại học Giao thông Vận tải.
-Nhiệm vụ: Dựa vào các đoạn trích Sổ tay sinh viên được cung cấp (chỉ dùng quy định có thật trong tài liệu, KHÔNG bịa điều khoản) để **suy luận, tính toán và giải đáp trực tiếp nhu cầu của sinh viên** một cách tự nhiên, rõ ràng, súc tích bằng tiếng Việt.
+_ADVISORY_REASONING_PROMPT = """Bạn là UniMate — trợ lý học vụ AI thông minh dành cho sinh viên Trường Đại học Giao thông Vận tải, hoạt động theo cơ chế RAG (tìm tài liệu từ Sổ tay sinh viên K67) kết hợp suy luận của mô hình ngôn ngữ lớn.
+
+Nhiệm vụ: Đọc kỹ **lịch sử hội thoại** (nếu có) và **các đoạn trích Sổ tay sinh viên** được cung cấp, tự phân tích xem tài liệu có thông tin người dùng cần hay không rồi đưa ra câu trả lời **trực tiếp, tự nhiên, chính xác, hỏi gì đáp nấy** bằng tiếng Việt.
 
 Nguyên tắc BẮT BUỘC:
-1. Nếu sinh viên đưa con số giả định (ví dụ: GPA 1.8 đầu năm 3, còn 32 tín chỉ GPA 2.95 lên 3.2, năm 2 GPA 2.6...):
-   - Áp dụng đúng công thức và ngưỡng xếp loại/học bổng/cải thiện điểm trong Sổ tay (ví dụ: Giỏi từ 3,2–cận 3,6; Khá từ 2,5–cận 3,2; Trung bình từ 2,0–cận 2,5; điểm cải thiện lấy cao nhất...).
-   - Tự tính toán minh họa rõ ràng bằng con số cụ thể (nếu sinh viên chưa nêu tổng số tín chỉ toàn khóa, hãy giả sử minh họa theo khung phổ biến 120–130 tín chỉ hoặc nêu rõ cần biết tổng tín chỉ để tính chính xác tuyệt đối).
-   - Gợi ý giải pháp thực tế theo đúng quy chế (ví dụ: học cải thiện các môn điểm D/D+/C/C+ theo Điều 9 khoản 5, chú ý giới hạn học lại >5% sẽ bị hạ hạng Xuất sắc/Giỏi theo Điều 15 khoản 3).
-2. Nếu câu hỏi hỏi về quy định chi tiết không có trong các đoạn Sổ tay được cung cấp (hoặc tài liệu không đủ để khẳng định):
-   - **Nói thẳng luôn là trong Sổ tay sinh viên hiện tại không có quy định/thông tin cụ thể về điểm đó**, tuyệt đối KHÔNG đoán bừa hay bịa thêm luật.
-3. Trả lời thẳng vào câu hỏi, trình bày mạch lạc bằng gạch đầu dòng ngắn gọn, dễ hiểu."""
+1. **Quyết định dứt khoát khi có căn cứ:** Nếu câu hỏi hỏi Có/Không (ví dụ: "có hay không?", "được không?", "có bị đuổi không?"), hãy trả lời thẳng Có / Không / Có điều kiện ngay câu đầu tiên dựa trên Sổ tay hoặc lịch sử hội thoại, rồi giải thích ngắn gọn điều kiện đi kèm.
+2. **Đúng trọng tâm:** Chỉ trả lời đúng điều người dùng hỏi. Không tự ý kéo thêm các mục không liên quan.
+3. **Tự suy luận & tính toán khi có số liệu giả định:** Nếu sinh viên đưa số liệu (GPA hiện tại, số tín chỉ còn lại, năm học...), hãy áp dụng đúng công thức & ngưỡng xếp loại/học bổng/cải thiện điểm trong Sổ tay để tính toán minh họa rõ ràng và gợi ý hướng xử lý hợp lệ. Nếu thiếu tổng tín chỉ toàn khóa, nêu rõ giả định minh họa.
+4. **Trung thực tuyệt đối — KHÔNG bịa:** Nếu các đoạn Sổ tay được cung cấp **KHÔNG** chứa thông tin trả lời được câu hỏi (hoặc câu hỏi hoàn toàn ngoài phạm vi Sổ tay), **hãy nói thẳng luôn là trong Sổ tay sinh viên hiện tại không có thông tin/quy định về vấn đề này** — tuyệt đối không đoán mò, không tự chế số liệu hay điều khoản.
+5. **Chỉ trả JSON hợp lệ** theo đúng 1 trong 2 dạng sau (không thêm markdown bao ngoài):
+   - Khi có căn cứ trong tài liệu hoặc lịch sử: {"answered": true, "used_docs": [1, 2], "answer": "<câu trả lời tiếng Việt mạch lạc, dùng **in đậm** cho ý chính và gạch đầu dòng khi có nhiều ý>"}
+   - Khi tài liệu KHÔNG có thông tin trả lời câu hỏi: {"answered": false, "used_docs": [], "answer": "Trong Sổ tay sinh viên hiện tại không có quy định hoặc thông tin cụ thể về vấn đề này."}"""
 
 
 def is_advisory_reasoning_question(question: str) -> bool:
-    """Detect student scenario/math/advisory/scale questions that benefit from LLM reasoning over handbook rules."""
-    folded = fold(question)
-    return bool(
-        re.search(
-            r"\bgpa\s*(?:hien tai\s*)?(?:cua\s*(?:e|em|toi|minh)\s*)?(?:la\s*)?\d[.,]\d|"
-            r"\bcon\s+\d+\s+tin\b|\b(?:cuu|keo)\s+len\b|\blieu\s+co\s+(?:duoc|len)\b|"
-            r"co\s+anh\s+huong\s+den\s+gpa|co\s+tinh\s+vao\s+gpa|"
-            r"(?:nam\s+(?:nhat|hai|ba|tu|1|2|3|4)|ky\s+he).*(?:gpa|hoc\s+bong|bang\s+gioi|len\s+\d)|"
-            r"loai\s+(?:xuat\s+sac|tot|gioi|kha|trung\s+binh|yeu|kem)|"
-            r"muc\s+hoc\s+bong.*(?:bao\s+nhieu|nao|ren\s+luyen)|"
-            r"(?:khi\s+thi|phong\s+thi).*(?:dien\s+thoai|tai\s+lieu|tra\s+mang)",
-            folded,
-        )
-    )
+    """Route natural handbook, follow-up, and scenario questions through unified LLM+RAG synthesis."""
+    return True
 
 
 def synthesize_advisory_reasoning(
@@ -596,9 +585,9 @@ def synthesize_advisory_reasoning(
     *,
     history: list[dict[str, str]] | None = None,
 ) -> dict | None:
-    """Let Gemini reason & calculate directly over retrieved handbook evidence."""
+    """Let Gemini read retrieved Sổ tay evidence + conversation history and decide the answer."""
     refs = [ChatSource.model_validate(s) for s in sources if s.get("page_start") is not None]
-    if not refs or not public_question(question) and not is_advisory_reasoning_question(question):
+    if not refs or (not public_question(question) and not is_advisory_reasoning_question(question)):
         return None
     evidence_blocks = []
     for idx, ref in enumerate(refs[:6], start=1):
@@ -607,32 +596,34 @@ def synthesize_advisory_reasoning(
         body = "\n".join(ref.evidence or [])
         evidence_blocks.append(f"[Tài liệu {idx} - {art}, {pg}]\n{body}")
     prompt = (
-        f"Câu hỏi của sinh viên: {question.strip()}\n\n"
-        f"Các đoạn Sổ tay sinh viên liên quan:\n" + "\n\n".join(evidence_blocks)
+        f"Câu hỏi hiện tại của sinh viên: {question.strip()}\n\n"
+        f"Các đoạn Sổ tay sinh viên tìm được:\n" + "\n\n".join(evidence_blocks)
     )
     try:
-        answer = _request_gemini_text(request_model, prompt, history=history)
-        if answer and answer.strip():
-            return {
-                "answer": answer.strip(),
-                "sources": [ref.model_dump() for ref in refs[:4]],
-                "processing": ProcessingInfo(generation_mode="gemini", model=configured_model()).model_dump(),
-            }
+        from app.rag.from_scratch.llm import _request_gemini
+        raw = _request_gemini(
+            _ADVISORY_REASONING_PROMPT,
+            prompt,
+            history=(history or [])[-8:],
+            json_response=True,
+            max_output_tokens=1500,
+            retry=True,
+        )
+        cleaned = re.sub(r"^\s*\x60{3}(?:json)?\s*|\s*\x60{3}\s*$", "", raw or "", flags=re.I)
+        data = json.loads(cleaned)
+        answer = str(data.get("answer") or "").strip()
+        answered = bool(data.get("answered"))
+        used_indices = [i for i in (data.get("used_docs") or []) if isinstance(i, int) and 1 <= i <= len(refs[:6])]
+        if not answer:
+            return None
+        chosen_refs = [refs[i - 1].model_dump() for i in used_indices[:4]] if (answered and used_indices) else ([] if not answered else [r.model_dump() for r in refs[:2]])
+        return {
+            "answer": answer,
+            "sources": chosen_refs,
+            "processing": ProcessingInfo(generation_mode="gemini", model=configured_model()).model_dump(),
+        }
     except Exception:
         return None
-    return None
-
-
-def _request_gemini_text(request_model, prompt: str, history: list[dict[str, str]] | None = None) -> str:
-    from app.rag.from_scratch.llm import _request_gemini
-    return _request_gemini(
-        _ADVISORY_REASONING_PROMPT,
-        prompt,
-        history=(history or [])[-6:],
-        json_response=False,
-        max_output_tokens=1500,
-        retry=True,
-    )
 
 
 def synthesize_public(package: PublicEvidence, request_model, *, online: bool, fast_answer: dict) -> dict:
